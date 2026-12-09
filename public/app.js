@@ -1,0 +1,131 @@
+const fallbackSnapshot = {
+  metrics: [
+    { label: 'Market attention', value: 78.4, change: 12.8, unit: 'index', series: [42,48,45,54,51,59,55,62,58,69,64,74,69,78,72,81,76,84,79,91,82,88,79,86] },
+    { label: 'News momentum', value: 64.2, change: 8.3, unit: 'index', series: [34,39,38,42,45,43,48,47,53,49,56,53,60,57,63,58,68,61,65,62,69,66,72,68] },
+    { label: 'Odds volatility', value: 32.8, change: -4.6, unit: 'index', series: [61,57,59,53,55,49,53,47,50,45,49,43,46,41,44,38,43,37,40,35,38,33,36,32] },
+    { label: 'Live events', value: 24, change: 6, unit: 'events', series: [12,14,11,16,13,18,16,20,17,19,15,21,18,23,17,20,16,22,18,24,19,21,17,24] }
+  ],
+  events: [
+    { sport:'Football',competition:'UEFA Champions League',event:'Real Madrid vs. Manchester City',region:'Europe',time:'20:00',attention:94,change:'+18.4%',status:'UPCOMING',flag:'⚽' },
+    { sport:'Basketball',competition:'NBA · Regular season',event:'Lakers vs. Warriors',region:'North America',time:'22:30',attention:87,change:'+12.1%',status:'LIVE SOON',flag:'🏀' },
+    { sport:'Tennis',competition:'ATP · Indian Wells',event:'Sinner vs. Medvedev',region:'Global',time:'18:15',attention:72,change:'+9.6%',status:'LIVE',flag:'🎾' },
+    { sport:'Football',competition:'Premier League',event:'Arsenal vs. Chelsea',region:'United Kingdom',time:'19:45',attention:69,change:'+6.8%',status:'UPCOMING',flag:'⚽' },
+    { sport:'Ice hockey',competition:'NHL · Regular season',event:'Rangers vs. Bruins',region:'North America',time:'23:00',attention:53,change:'+3.2%',status:'UPCOMING',flag:'🏒' }
+  ],
+  regions:[{name:'United Kingdom',code:'GB',value:86,change:'+14.2%',status:'live'},{name:'United States',code:'US',value:78,change:'+11.8%',status:'live'},{name:'Germany',code:'DE',value:71,change:'+9.4%',status:'live'},{name:'Spain',code:'ES',value:65,change:'+7.1%',status:'upcoming'},{name:'Brazil',code:'BR',value:58,change:'+4.6%',status:'upcoming'}],
+  sources:[{name:'News coverage',provider:'GDELT',state:'Operational',tone:'good',ago:'2 min ago'},{name:'Audience interest',provider:'Wikipedia',state:'Operational',tone:'good',ago:'18 min ago'},{name:'Event schedule',provider:'Sports data',state:'Delayed',tone:'warn',ago:'42 min ago'},{name:'Odds movement',provider:'Open odds',state:'Operational',tone:'good',ago:'5 min ago'}]
+};
+
+let snapshot = fallbackSnapshot;
+let activeTab = 'All events';
+let toastTimer;
+const $ = (selector) => document.querySelector(selector);
+const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+
+function renderSparkline(values, color) {
+  const width = 66, height = 25, max = Math.max(...values), min = Math.min(...values);
+  const points = values.map((value, index) => `${(index / (values.length - 1) * width).toFixed(1)},${(height - 2 - (value - min) / (max - min || 1) * (height - 6)).toFixed(1)}`).join(' ');
+  return `<svg class="sparkline" viewBox="0 0 ${width} ${height}" aria-hidden="true"><polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function renderMetrics() {
+  const region = $('#region-filter').value;
+  const sport = $('#sport-filter').value;
+  const period = $('#period-filter').value;
+  const regionFactor = region === 'Global' ? 1 : ({Europe:.94,'North America':.91,'United Kingdom':.88}[region] || .86);
+  const sportFactor = sport === 'All sports' ? 1 : ({Football:1.04,Basketball:.96,Tennis:.91,'Ice hockey':.84}[sport] || 1);
+  const periodFactor = period === '24h' ? 1 : period === '7d' ? .93 : .88;
+  const factor = regionFactor * sportFactor * periodFactor;
+  $('#metrics').innerHTML = snapshot.metrics.map((metric, index) => {
+    const value = metric.unit === 'events' ? Math.max(1, Math.round(metric.value * (regionFactor * sportFactor))) : (metric.value * factor).toFixed(1);
+    const isDown = metric.change < 0;
+    const caption = ['vs. 7-day baseline','news volume · 24h','market movement · 24h','across tracked sports'][index];
+    const sparkColor = isDown ? '#cf4545' : index === 1 ? '#e58a42' : '#377db6';
+    return `<article class="metric-card"><div class="metric-top"><span class="metric-label">${esc(metric.label)}</span><span class="metric-info" title="Aggregated public signal index">i</span></div><div class="metric-bottom"><span class="metric-value">${value}<small>${metric.unit === 'index' ? '/ 100' : ''}</small></span><span class="metric-change ${isDown?'down':''}">${isDown?'↘':'↗'} ${Math.abs(metric.change).toFixed(1)}%</span></div><div class="metric-caption"><span>${caption}</span>${renderSparkline(metric.series, sparkColor)}</div></article>`;
+  }).join('');
+}
+
+function renderChart() {
+  const values = snapshot.metrics[0].series;
+  const points = values.map((value, index) => ({x:index/(values.length-1)*780,y:205-value/100*190}));
+  const line = points.map((point,index) => `${index?'L':'M'}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+  const area = `${line} L780,218 L0,218 Z`;
+  const baseline = values.map((_,index) => `${index?'L':'M'}${(index/(values.length-1)*780).toFixed(1)},${(205-54/100*190).toFixed(1)}`).join(' ');
+  const last = points.at(-1);
+  $('#trend-chart').innerHTML = `<defs><linearGradient id="chart-gradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#c8f169" stop-opacity=".2"/><stop offset="100%" stop-color="#c8f169" stop-opacity="0"/></linearGradient></defs><path class="chart-area" d="${area}"/><path class="baseline" d="${baseline}"/><path class="chart-line" d="${line}"/><circle class="chart-point" cx="${last.x}" cy="${last.y}" r="4"/>`;
+  const period = $('#period-filter').value;
+  const labels = period === '24h' ? ['00:00','04:00','08:00','12:00','16:00','20:00','NOW'] : period === '7d' ? ['12 MAR','13 MAR','14 MAR','15 MAR','16 MAR','17 MAR','TODAY'] : ['18 FEB','23 FEB','28 FEB','05 MAR','10 MAR','15 MAR','TODAY'];
+  $('#chart-labels').innerHTML = labels.map((label) => `<span>${label}</span>`).join('');
+}
+
+function renderRegions() {
+  const selected = $('#region-list').dataset.selected;
+  $('#region-list').innerHTML = snapshot.regions.map((region) => `<button class="country-chip ${region.status === 'upcoming' ? 'upcoming' : ''} ${selected === region.code ? 'selected' : ''}" data-country-code="${esc(region.code)}" type="button"><i></i>${esc(region.name)}<span>${region.status === 'upcoming' ? 'Upcoming' : 'Live'}</span></button>`).join('');
+  $('#map-country-count').textContent = snapshot.regions.length;
+  document.querySelectorAll('.map-country').forEach((country) => country.classList.toggle('selected', country.dataset.code === selected));
+}
+
+function renderEvents() {
+  const sport = $('#sport-filter').value;
+  const query = $('#event-search').value.trim().toLowerCase();
+  let events = snapshot.events.filter((event) => sport === 'All sports' || event.sport === sport);
+  if (activeTab === 'Live now') events = events.filter((event) => event.status === 'LIVE');
+  if (activeTab === 'Upcoming') events = events.filter((event) => event.status !== 'LIVE');
+  if (query) events = events.filter((event) => `${event.event} ${event.competition} ${event.region} ${event.sport}`.toLowerCase().includes(query));
+  $('#event-rows').innerHTML = events.length ? events.map((event) => `<tr><td><div class="event-cell"><span class="event-icon">${event.flag}</span><span class="event-copy"><b>${esc(event.event)}</b><span>${esc(event.competition)}</span></span></div></td><td class="region-cell">${esc(event.region)}</td><td class="time-cell">${esc(event.time)} <span style="color:#657165">UTC</span></td><td><div class="attention-cell"><span class="mini-track"><i style="width:${event.attention}%"></i></span><span class="attention-num">${event.attention}</span></div></td><td class="momentum">${esc(event.change)}</td><td><span class="event-status ${event.status==='LIVE'?'live':''}">${esc(event.status)}</span></td></tr>`).join('') : '<tr><td class="empty-row" colspan="6">No events match these filters.</td></tr>';
+  $('#event-count').textContent = `Showing ${events.length} of 24 events`;
+}
+
+function renderSources() {
+  $('#source-list').innerHTML = snapshot.sources.map((source,index) => `<div class="source-row"><span class="source-icon">${['N','A','E','O'][index]}</span><span class="source-copy"><b>${esc(source.name)}</b><small>${esc(source.provider)}</small></span><span class="source-state"><b class="${source.tone==='warn'?'warn':''}">${esc(source.state)}</b><small>${esc(source.ago)}</small></span></div>`).join('');
+}
+
+function render() { renderMetrics(); renderChart(); renderRegions(); renderEvents(); renderSources(); }
+function showToast(message) { const toast=$('#toast'); toast.textContent=message; toast.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.classList.remove('show'),2800); }
+
+$('#region-filter').addEventListener('change', renderMetrics);
+$('#sport-filter').addEventListener('change', () => { renderMetrics(); renderEvents(); });
+$('#period-filter').addEventListener('change', () => { renderMetrics(); renderChart(); });
+$('#event-search').addEventListener('input', renderEvents);
+document.querySelectorAll('.table-tab').forEach((tab) => tab.addEventListener('click', () => {
+  document.querySelectorAll('.table-tab').forEach((item) => item.classList.remove('active'));
+  tab.classList.add('active'); activeTab = tab.dataset.tab; renderEvents();
+}));
+$('#reset-filters').addEventListener('click', () => {
+  $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='24h'; $('#event-search').value='';
+  document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All events'));
+  activeTab='All events'; render(); showToast('Filters reset to the global 24-hour view.');
+});
+$('#export-button').addEventListener('click', () => {
+  const rows = [['Event','Sport','Region','Start (UTC)','Attention index','Momentum','Status'], ...snapshot.events.map((event)=>[event.event,event.sport,event.region,event.time,event.attention,event.change,event.status])];
+  const csv = rows.map((row)=>row.map((cell)=>`"${String(cell).replaceAll('"','""')}"`).join(',')).join('\n');
+  const link=document.createElement('a'); link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); link.download='arenascope-event-radar.csv'; link.click(); URL.revokeObjectURL(link.href); showToast('Event report downloaded as CSV.');
+});
+$('#all-events').addEventListener('click',()=>showToast('You are viewing the full demo event list.'));
+$('#region-list').addEventListener('click',(event)=>{
+  const chip=event.target.closest('[data-country-code]');
+  if(chip) selectCountry(chip.dataset.countryCode);
+});
+$('#world-map').addEventListener('click',(event)=>{
+  const country=event.target.closest('[data-code]');
+  if(country) selectCountry(country.dataset.code);
+});
+$('#world-map').addEventListener('keydown',(event)=>{
+  const country=event.target.closest('[data-code]');
+  if(country && (event.key==='Enter' || event.key===' ')) { event.preventDefault(); selectCountry(country.dataset.code); }
+});
+function selectCountry(code) {
+  const country=snapshot.regions.find((region)=>region.code===code);
+  if(!country) return;
+  $('#region-list').dataset.selected=code;
+  renderRegions();
+  showToast(`${country.name}: ${country.status === 'upcoming' ? 'upcoming' : 'live'} competitions · attention ${country.value}/100.`);
+}
+$('#region-view').addEventListener('click',()=>showToast('Select a highlighted country to inspect its competition status.'));
+document.querySelectorAll('.nav-item').forEach((item)=>item.addEventListener('click',()=>{
+  document.querySelectorAll('.nav-item').forEach((nav)=>nav.classList.remove('active')); item.classList.add('active');
+}));
+$('#current-date').textContent = new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'2-digit',month:'long',year:'numeric'}).format(new Date()).toUpperCase();
+
+render();
+fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); } }).catch(()=>showToast('Showing cached demo data.'));
