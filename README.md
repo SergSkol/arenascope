@@ -81,9 +81,15 @@ The `Sync odds movement` GitHub Actions workflow runs twice daily (at 05:45 and 
 
 ## Pre-match hype index
 
-`GET /api/hype-index` calculates a per-fixture 0–100 experimental score for upcoming events using the available GDELT and bookmaker data. News uses `50 + 15 × volume z-score` when a seven-day baseline exists, or `50 + 0.25 × day-over-day percent change` while that baseline is unavailable. Odds uses `50 + 5 × the absolute median percentage move` for the strongest-moving head-to-head outcome, capped at 100. Both components are centered at 50 when there is no measured change. The score is the unweighted mean of components that are available. The UI shows coverage (`1/2` or `2/2`) and the component values in the tooltip; with no usable components it displays `Waiting`.
+`GET /api/hype-index` calculates a per-fixture 0–100 experimental score for upcoming events using available GDELT, Wikipedia, and bookmaker data. News and Wikipedia use `50 + 15 × volume z-score` when a seven-day baseline exists, or `50 + 0.25 × day-over-day percent change` while that baseline is unavailable. Odds uses `50 + 5 × the absolute median percentage move` for the strongest-moving head-to-head outcome, capped at 100. The score is the unweighted mean of available components. The UI shows coverage (`1/3` through `3/3`) and each component in the tooltip; with no usable components it displays `Waiting`.
 
-This first version does not include Wikipedia search/pageview signals or public-holiday timing in the score. News z-scores need seven prior daily observations, and the GDELT source may be unavailable due to rate limiting. A partial score is directional and should not be read as a prediction of registrations, deposits, or operator revenue.
+News and Wikipedia z-scores need seven prior daily observations, and GDELT may be unavailable due to rate limiting. A partial score is directional and should not be read as a prediction of registrations, deposits, or operator revenue. Public-holiday timing is not included in this score.
+
+## Wikipedia audience interest
+
+The `Sync Wikipedia audience interest` workflow resolves the two fixture teams to article titles, then stores their combined daily human pageviews in MongoDB's `audience_interest` collection. Article lookups are cached in `wikipedia_entity_cache`; daily snapshots are retained for 90 days. The worker runs daily at 07:15 UTC and can also be started manually. It uses no API key or new environment variable.
+
+The worker selects an edition by the fixture GEO (`en` for GB/US, `es` for ES, and `de` for DE). This is a **language-edition proxy**, not the physical GEO of readers: Wikimedia's per-article endpoint does not identify which country page visitors came from. GB and US therefore share the English-edition signal. The endpoint requires a descriptive User-Agent; the worker identifies the public project URL and throttles requests. Daily pageview data can be delayed by 24 hours or more, so the worker looks back and records the latest date available for both team pages. [Wikimedia Pageviews API](https://doc.wikimedia.org/generated-data-platform/aqs/analytics-api/documentation/), [Wikimedia API rate limits and client guidance](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits)
 
 ## Known data-source limitations
 
@@ -92,6 +98,7 @@ This first version does not include Wikipedia search/pageview signals or public-
 | TheSportsDB free schedule endpoint | `eventsnextleague.php` returns only the next upcoming event per league. Adding league IDs expands the number of leagues covered, but does not provide each league's full schedule. [API documentation](https://www.thesportsdb.com/docs/api) |
 | GDELT DOC 2.0 | Requests may be rate-limited; the worker samples one fixture per run, uses exponential backoff, and a sync can still fail if throttling continues. The current signal counts matching articles from the last 24 hours. `sourcecountry` identifies the publisher's GEO, not the readers' location. [GDELT documentation](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) |
 | The Odds API free tier | Odds are current snapshots, not historical line data. The first run only establishes a baseline; movement appears after a later successful snapshot. Actual credit use varies with configured leagues and provider availability. [API v4 documentation](https://the-odds-api.com/liveapi/guides/v4/) |
+| Wikimedia Pageviews | Pageviews are daily and can arrive 24 hours or more late. The API reports a Wikipedia language edition, not reader location; language is only a GEO proxy in this MVP. [Wikimedia Analytics API](https://doc.wikimedia.org/generated-data-platform/aqs/analytics-api/documentation/) |
 | Nager.Date holiday overlay | GEOs are discovered from countries in the sports calendar. The API can return subdivision-specific holidays, but the dashboard currently overlays only country-wide holidays because fixtures are not mapped to states, counties, or provinces. |
 
 These are public attention and calendar signals; they do not represent operator wagers, deposits, or audience-level behavior.
@@ -108,7 +115,7 @@ The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for
 
 - Filter by region, sport, and time window.
 - Search fixtures and filter them by sport and league.
-- View GDELT news-coverage counts and bookmaker odds movement for upcoming fixtures.
+- View GDELT news-coverage counts, Wikipedia pageview interest, and bookmaker odds movement for upcoming fixtures.
 - Compare the available public-signal components behind the experimental pre-match hype score.
 - Export the event radar to CSV.
 - View regional attention and public data-source status.
@@ -120,4 +127,4 @@ The market attention, news, and regional interest indicators remain illustrative
 
 - `backend/` — Node.js API server and Mongoose models.
 - `public/` — dashboard HTML, CSS, JavaScript, and favicon.
-- `workers/` — Python sports calendar, public holiday, GDELT news, and odds ingestion workers.
+- `workers/` — Python sports calendar, public holiday, GDELT news, odds, and Wikipedia pageview ingestion workers.

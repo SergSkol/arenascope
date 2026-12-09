@@ -113,11 +113,12 @@ function renderEvents() {
     const strongest = odds?.strongestMove;
     const oddsCell = strongest ? `<span class="odds-move ${strongest.medianChangePercent > 0 ? 'odds-up' : strongest.medianChangePercent < 0 ? 'odds-down' : ''}" title="${esc(`${strongest.outcome}: ${strongest.medianPrice?.toFixed(2) ?? '—'} median decimal odds · median change across ${strongest.bookmakerCount} bookmaker${strongest.bookmakerCount === 1 ? '' : 's'} since previous snapshot`)}">${strongest.medianChangePercent > 0 ? '↑' : '↓'} ${Math.abs(strongest.medianChangePercent).toFixed(1)}%</span>` : odds ? '<span class="odds-tracking" title="Baseline recorded; movement appears after the next scheduled snapshot">Baseline</span>' : `<span class="news-empty" title="${oddsMovementSource === 'mongodb' ? 'No bookmaker odds matched for this fixture' : 'Odds feed unavailable'}">—</span>`;
     const hype = hypeByEvent.get(event.sourceEventId);
-    const newsPart = hype?.components.news.score === null || hype?.components.news.score === undefined ? 'News: not ready' : `News: ${hype.components.news.score}/100`;
+    const newsPart = hype?.components.news.score === null || hype?.components.news.score === undefined ? `News: ${hype?.components.news.articleCount ?? 'not ready'} articles; score not ready` : `News: ${hype.components.news.score}/100`;
+    const wikiPart = hype?.components.wikipedia.score === null || hype?.components.wikipedia.score === undefined ? `Wikipedia: ${hype?.components.wikipedia.pageviews === null || hype?.components.wikipedia.pageviews === undefined ? 'not ready' : `${Number(hype.components.wikipedia.pageviews).toLocaleString('en-GB')} views; score not ready`}` : `Wikipedia: ${hype.components.wikipedia.score}/100 (${Number(hype.components.wikipedia.pageviews).toLocaleString('en-GB')} views)`;
     const oddsPart = hype?.components.odds.score === null || hype?.components.odds.score === undefined ? 'Odds: not ready' : `Odds: ${hype.components.odds.score}/100`;
     const hypeCell = hype?.score === null || hype?.score === undefined
-      ? `<span class="hype-waiting" title="${hypeIndexSource === 'mongodb' ? `${newsPart}; ${oddsPart}` : 'Hype index unavailable'}">Waiting</span>`
-      : `<span class="hype-score ${hype.status === 'partial' ? 'partial' : ''}" title="${esc(`Experimental public-signal proxy · ${newsPart} · ${oddsPart} · ${hype.coverage.available}/${hype.coverage.total} signals available`)}">${hype.score}<small>${hype.coverage.available}/2</small></span>`;
+      ? `<span class="hype-waiting" title="${hypeIndexSource === 'mongodb' ? `${newsPart}; ${wikiPart}; ${oddsPart}` : 'Hype index unavailable'}">Waiting</span>`
+      : `<span class="hype-score ${hype.status === 'partial' ? 'partial' : ''}" title="${esc(`Experimental public-signal proxy · ${newsPart} · ${wikiPart} · ${oddsPart} · ${hype.coverage.available}/${hype.coverage.total} signals available`)}">${hype.score}<small>${hype.coverage.available}/${hype.coverage.total}</small></span>`;
     return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><b>${esc(event.eventName || 'Fixture')}</b><span>${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</span></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td class="odds-cell">${oddsCell}</td><td class="hype-cell">${hypeCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
   });
   $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="10">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
@@ -196,10 +197,16 @@ async function loadHypeIndex() {
     hypeIndexSource = 'unavailable';
   }
   renderEvents();
+  renderSources();
 }
 
 function renderSources() {
   const sources = snapshot.sources.map((source) => {
+    if (source.provider === 'Wikipedia') {
+      const latest = hypeScores.map((item) => item.components?.wikipedia?.updatedAt).filter(Boolean).sort((a,b) => new Date(b) - new Date(a))[0];
+      const available = hypeIndexSource === 'mongodb' && Boolean(latest);
+      return { ...source, state: available ? 'Operational' : hypeIndexSource === 'loading' ? 'Checking' : 'No recent data', tone: available ? 'good' : 'warn', ago: latest ? `updated ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(new Date(latest))} UTC` : 'waiting for sync' };
+    }
     if (source.provider === 'Open odds') {
       const latest = [...oddsMovements].sort((a,b) => new Date(b.snapshotAt) - new Date(a.snapshotAt))[0];
       const available = oddsMovementSource === 'mongodb' && Boolean(latest);

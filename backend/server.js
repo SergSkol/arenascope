@@ -8,6 +8,7 @@ import CalendarEvent from './models/CalendarEvent.js';
 import PublicHoliday from './models/PublicHoliday.js';
 import NewsSignal from './models/NewsSignal.js';
 import OddsSnapshot from './models/OddsSnapshot.js';
+import AudienceInterest from './models/AudienceInterest.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const publicRoot = path.join(root, 'public');
@@ -402,19 +403,24 @@ async function getHypeIndex(url, response) {
       .sort({ startAt: 1 }).limit(limit).lean().maxTimeMS(2_000);
     const eventIds = events.map((event) => event.sourceEventId);
     if (!eventIds.length) {
-      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: [], source: 'mongodb', updatedAt: null, methodology: { version: 1, availableComponents: ['news', 'odds'] } }));
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: [], source: 'mongodb', updatedAt: null, methodology: { version: 2, availableComponents: ['news', 'wikipedia', 'odds'] } }));
       return;
     }
-    const [news, odds] = await Promise.all([
+    const [news, odds, audience] = await Promise.all([
       NewsSignal.find({ source: 'gdelt', eventSourceId: { $in: eventIds }, signalDate: { $gte: new Date(now.getTime() - 8 * 86_400_000) } })
         .select({ _id: 0, eventSourceId: 1, articleCount: 1, changePercent: 1, volumeZScore: 1, baselineDays: 1, fetchedAt: 1, signalDate: 1 })
         .sort({ signalDate: -1 }).limit(eventIds.length * 8).lean().maxTimeMS(2_000),
       OddsSnapshot.find({ calendarEventSourceId: { $in: eventIds }, snapshotAt: { $gte: new Date(now.getTime() - 3 * 86_400_000) } })
         .select({ _id: 0, calendarEventSourceId: 1, bookmakerKey: 1, outcomeName: 1, changePercent: 1, snapshotAt: 1 })
-        .sort({ snapshotAt: -1 }).limit(eventIds.length * 200).lean().maxTimeMS(2_000)
+        .sort({ snapshotAt: -1 }).limit(eventIds.length * 200).lean().maxTimeMS(2_000),
+      AudienceInterest.find({ source: 'wikipedia', eventSourceId: { $in: eventIds }, signalDate: { $gte: new Date(now.getTime() - 8 * 86_400_000) } })
+        .select({ _id: 0, eventSourceId: 1, pageviews: 1, changePercent: 1, volumeZScore: 1, baselineDays: 1, fetchedAt: 1, signalDate: 1, homePageTitle: 1, awayPageTitle: 1 })
+        .sort({ signalDate: -1 }).limit(eventIds.length * 8).lean().maxTimeMS(2_000)
     ]);
     const newsByEvent = new Map();
     for (const signal of news) if (!newsByEvent.has(signal.eventSourceId)) newsByEvent.set(signal.eventSourceId, signal);
+    const audienceByEvent = new Map();
+    for (const signal of audience) if (!audienceByEvent.has(signal.eventSourceId)) audienceByEvent.set(signal.eventSourceId, signal);
     const oddsByEvent = new Map();
     for (const record of odds) {
       if (!oddsByEvent.has(record.calendarEventSourceId)) oddsByEvent.set(record.calendarEventSourceId, new Map());
@@ -435,6 +441,17 @@ async function getHypeIndex(url, response) {
         newsBasis = 'day-over-day change';
       }
 
+      const audienceSignal = audienceByEvent.get(event.sourceEventId);
+      let audienceScore = null;
+      let audienceBasis = null;
+      if (Number.isFinite(audienceSignal?.volumeZScore)) {
+        audienceScore = Math.round(clamp(50 + audienceSignal.volumeZScore * 15, 0, 100));
+        audienceBasis = '7-day z-score';
+      } else if (Number.isFinite(audienceSignal?.changePercent)) {
+        audienceScore = Math.round(clamp(50 + clamp(audienceSignal.changePercent, -200, 200) * 0.25, 0, 100));
+        audienceBasis = 'day-over-day change';
+      }
+
       const latestOdds = [...(oddsByEvent.get(event.sourceEventId)?.values() || [])];
       const outcomeChanges = new Map();
       for (const record of latestOdds) {
@@ -446,22 +463,23 @@ async function getHypeIndex(url, response) {
         .map(([outcome, changes]) => ({ outcome, medianChangePercent: median(changes), bookmakerCount: changes.length }))
         .sort((a, b) => Math.abs(b.medianChangePercent) - Math.abs(a.medianChangePercent))[0] || null;
       const oddsScore = strongestOdds ? Math.round(clamp(50 + Math.abs(strongestOdds.medianChangePercent) * 5, 0, 100)) : null;
-      const components = [newsScore, oddsScore].filter(Number.isFinite);
+      const components = [newsScore, audienceScore, oddsScore].filter(Number.isFinite);
       const score = components.length ? Math.round(components.reduce((sum, value) => sum + value, 0) / components.length) : null;
-      const coverage = { available: components.length, total: 2 };
+      const coverage = { available: components.length, total: 3 };
       return {
         ...event,
         score,
         coverage,
-        status: components.length === 2 ? 'full' : components.length === 1 ? 'partial' : 'waiting',
+        status: components.length === 3 ? 'full' : components.length ? 'partial' : 'waiting',
         components: {
           news: { score: newsScore, articleCount: newsSignal?.articleCount ?? null, basis: newsBasis, baselineDays: newsSignal?.baselineDays ?? 0, updatedAt: newsSignal?.fetchedAt ?? null },
+          wikipedia: { score: audienceScore, pageviews: audienceSignal?.pageviews ?? null, basis: audienceBasis, baselineDays: audienceSignal?.baselineDays ?? 0, homePageTitle: audienceSignal?.homePageTitle ?? null, awayPageTitle: audienceSignal?.awayPageTitle ?? null, updatedAt: audienceSignal?.fetchedAt ?? null },
           odds: { score: oddsScore, strongestOutcome: strongestOdds?.outcome ?? null, medianChangePercent: strongestOdds?.medianChangePercent ?? null, bookmakerCount: strongestOdds?.bookmakerCount ?? 0 }
         }
       };
     });
-    const updatedAt = [...news.map((item) => item.fetchedAt), ...odds.map((item) => item.snapshotAt)].sort((a, b) => b - a)[0] || null;
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: result, source: 'mongodb', updatedAt, methodology: { version: 1, formula: 'mean of available news and odds component scores', components: { news: '50 + 15 × volume z-score; otherwise 50 + 0.25 × day-over-day percent change', odds: '50 + 5 × absolute median bookmaker odds change percent for the strongest-moving h2h outcome' } } }));
+    const updatedAt = [...news.map((item) => item.fetchedAt), ...audience.map((item) => item.fetchedAt), ...odds.map((item) => item.snapshotAt)].sort((a, b) => b - a)[0] || null;
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: result, source: 'mongodb', updatedAt, methodology: { version: 2, formula: 'mean of available news, Wikipedia pageview, and odds component scores', components: { news: '50 + 15 × volume z-score; otherwise 50 + 0.25 × day-over-day percent change', wikipedia: '50 + 15 × volume z-score; otherwise 50 + 0.25 × day-over-day percent change', odds: '50 + 5 × absolute median bookmaker odds change percent for the strongest-moving h2h outcome' } } }));
   } catch (error) {
     console.warn(JSON.stringify({ level: 'warn', message: 'Hype index query failed', error: safeMongoError(error) }));
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: [], source: 'stale', updatedAt: null }));
