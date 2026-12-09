@@ -1,0 +1,179 @@
+"""Fetch upcoming league fixtures from TheSportsDB and upsert compact records."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote, urlsplit
+from urllib.request import Request, urlopen
+
+from pymongo import MongoClient, UpdateOne
+
+
+API_ROOT = "https://www.thesportsdb.com/api/v1/json"
+HTTP_TIMEOUT = 15
+MAX_ATTEMPTS = 3
+COUNTRY_CODES = {
+    "england": "GB", "scotland": "GB", "wales": "GB", "united states": "US",
+    "usa": "US", "canada": "CA", "spain": "ES", "germany": "DE", "france": "FR",
+    "italy": "IT", "brazil": "BR", "australia": "AU", "india": "IN", "japan": "JP",
+    "netherlands": "NL", "portugal": "PT", "turkey": "TR", "mexico": "MX",
+}
+
+
+def log(level: str, message: str, **fields: object) -> None:
+    print(json.dumps({"level": level, "message": message, **fields}, ensure_ascii=False))
+
+
+def load_local_env() -> None:
+    env_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
+    try:
+        with open(env_file, encoding="utf-8") as source:
+            for line in source:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                name, value = stripped.split("=", 1)
+                name = name.removeprefix("export ").strip()
+                value = value.strip().strip("\"'")
+                os.environ.setdefault(name, value)
+    except FileNotFoundError:
+        pass
+
+
+def parse_start(event: dict) -> datetime | None:
+    timestamp = event.get("strTimestamp")
+    if timestamp:
+        try:
+            parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+        except ValueError:
+            pass
+
+    event_date = event.get("dateEvent")
+    event_time = event.get("strTime") or "00:00:00"
+    if not event_date:
+        return None
+    try:
+        parsed = datetime.fromisoformat(f"{event_date}T{event_time}")
+        return parsed.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def normalize(event: dict, league_id: str, fetched_at: datetime) -> dict | None:
+    event_id = event.get("idEvent")
+    start_at = parse_start(event)
+    if not event_id or not start_at:
+        return None
+
+    home = event.get("strHomeTeam") or None
+    away = event.get("strAwayTeam") or None
+    name = event.get("strEvent") or " vs. ".join(part for part in (home, away) if part)
+    if not name:
+        return None
+
+    country = event.get("strCountry") or None
+    source_sport = event.get("strSport") or "Unknown"
+    return {
+        "source": "thesportsdb",
+        "sourceEventId": str(event_id),
+        "eventName": name,
+        "sport": "Football" if source_sport.casefold() == "soccer" else source_sport,
+        "league": event.get("strLeague") or "Unknown league",
+        "leagueId": str(event.get("idLeague") or league_id),
+        "country": country,
+        "countryCode": COUNTRY_CODES.get(country.casefold()) if country else None,
+        "homeTeam": home,
+        "awayTeam": away,
+        "venue": event.get("strVenue") or None,
+        "startAt": start_at,
+        "status": "scheduled",
+        "sourceUpdatedAt": None,
+        "fetchedAt": fetched_at,
+    }
+
+
+def fetch_league(league_id: str, api_key: str) -> list[dict]:
+    url = f"{API_ROOT}/{quote(api_key, safe='')}/eventsnextleague.php?id={quote(league_id, safe='')}"
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        request = Request(url, headers={"Accept": "application/json", "User-Agent": "ArenaScope/0.1 calendar-ingestion"})
+        try:
+            with urlopen(request, timeout=HTTP_TIMEOUT) as response:
+                payload = json.loads(response.read())
+            return payload.get("events") or []
+        except HTTPError as error:
+            if error.code not in (429, 500, 502, 503, 504) or attempt == MAX_ATTEMPTS:
+                raise
+            time.sleep(2 ** (attempt - 1))
+        except (URLError, TimeoutError, json.JSONDecodeError):
+            if attempt == MAX_ATTEMPTS:
+                raise
+            time.sleep(2 ** (attempt - 1))
+    return []
+
+
+def main() -> int:
+    load_local_env()
+    mongo_uri = os.getenv("MONGODB_URI")
+    api_key = os.getenv("THESPORTSDB_API_KEY", "123")
+    league_ids = [value.strip() for value in os.getenv("THESPORTSDB_LEAGUE_IDS", "4328").split(",") if value.strip()]
+    if not mongo_uri:
+        log("error", "MONGODB_URI is required")
+        return 2
+    if not league_ids:
+        log("error", "THESPORTSDB_LEAGUE_IDS must contain at least one league ID")
+        return 2
+
+    fetched_at = datetime.now(timezone.utc)
+    records: list[dict] = []
+    failed_leagues: list[str] = []
+    for league_id in league_ids:
+        try:
+            events = fetch_league(league_id, api_key)
+            records.extend(record for event in events if (record := normalize(event, league_id, fetched_at)))
+            log("info", "Fetched league fixtures", league_id=league_id, received=len(events))
+        except Exception as error:  # Keep a partial batch if one league is unavailable.
+            failed_leagues.append(league_id)
+            log("error", "League fetch failed", league_id=league_id, error=type(error).__name__)
+
+    if not records and failed_leagues:
+        return 1
+
+    operations = [
+        UpdateOne(
+            {"source": "thesportsdb", "sourceEventId": record["sourceEventId"]},
+            {"$set": record},
+            upsert=True,
+        )
+        for record in records
+    ]
+
+    try:
+        with MongoClient(mongo_uri, serverSelectionTimeoutMS=10_000, connectTimeoutMS=10_000, appname="arenascope-calendar") as client:
+            client.admin.command("ping")
+            database_name = unquote(urlsplit(mongo_uri).path.lstrip("/")) or "arenascope"
+            collection = client[database_name]["calendar_events"]
+            collection.create_index([("source", 1), ("sourceEventId", 1)], unique=True)
+            collection.create_index([("startAt", 1), ("sport", 1), ("countryCode", 1)])
+            if operations:
+                result = collection.bulk_write(operations, ordered=False)
+                log("info", "Calendar fixtures upserted", matched=result.matched_count, modified=result.modified_count, upserted=result.upserted_count)
+            else:
+                log("info", "No upcoming fixtures returned", league_count=len(league_ids))
+    except Exception as error:
+        log("error", "MongoDB calendar write failed", error=type(error).__name__)
+        return 1
+
+    if failed_leagues:
+        log("warn", "Calendar sync completed with partial source failures", failed_leagues=failed_leagues)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
