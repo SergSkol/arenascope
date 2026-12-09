@@ -128,4 +128,4 @@ document.querySelectorAll('.nav-item').forEach((item)=>item.addEventListener('cl
 $('#current-date').textContent = new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'2-digit',month:'long',year:'numeric'}).format(new Date()).toUpperCase();
 
 render();
-fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); } }).catch(()=>showToast('Showing cached demo data.'));
+fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); const badge=$('.live-state'); badge.innerHTML=`<i></i> ${data.source==='mongodb'?'MONGODB':'DEMO DATA'}`; } }).catch(()=>showToast('Showing cached demo data.'));

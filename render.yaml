@@ -3,6 +3,11 @@ services:
     name: arenascope
     runtime: node
     plan: free
-    buildCommand: node --check server.js && node --check public/app.js
+    buildCommand: npm ci && node --check server.js && node --check public/app.js
     startCommand: npm start
     healthCheckPath: /api/health
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: arenascope
