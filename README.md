@@ -13,11 +13,23 @@ npm install
 npm start
 ```
 
-Copy `.env.example` to `.env`, replace `username:password` in `MONGODB_URI` with a MongoDB Atlas database user's credentials, then run the app. The calendar worker reads `THESPORTSDB_LEAGUE_IDS` from this file; the default `4328` is the English Premier League. `PORT` is optional locally and is assigned by Render in production.
+Copy `.env.example` to `.env`, replace `username:password` in `MONGODB_URI` with a MongoDB Atlas database user's credentials, then run the app. The calendar worker reads `THESPORTSDB_LEAGUE_IDS` from this file. The default list tracks English Premier League (4328), Spanish La Liga (4335), German Bundesliga (4331), and NBA (4387). `PORT` is optional locally and is assigned by Render in production.
+
+## Environment variables
+
+Use the same variable names in the correct environment; do not commit real credentials:
+
+| Variable | Local `.env` | GitHub Actions | Render web service |
+| --- | --- | --- | --- |
+| `MONGODB_URI` | Required by the app and workers | Required repository **secret** for both sync workflows | Required service environment variable for the API |
+| `THESPORTSDB_LEAGUE_IDS` | Optional; defaults to `4328,4335,4331,4387` | Optional repository **variable** to override the workflow default | Not needed; Render does not run the calendar worker |
+| `PORT` | Optional; defaults to `3000` | Not needed | Assigned by Render automatically |
+
+In GitHub, configure these under **Settings → Secrets and variables → Actions**. Use **Secrets** for `MONGODB_URI` and **Variables** for `THESPORTSDB_LEAGUE_IDS`. If that GitHub variable already exists, it overrides the workflow's default league list. The holiday workflow uses the same MongoDB secret and derives holiday GEOs from the countries in the stored fixtures, so it needs no separate country variable.
 
 ## Sports calendar
 
-The calendar worker calls TheSportsDB's V1 `eventsnextleague.php` schedule endpoint and stores normalized, deduplicated fixtures in MongoDB's `calendar_events` collection. The free endpoint returns a limited number of upcoming events per league; the initial configuration tracks one league. [TheSportsDB schedule documentation](https://www.thesportsdb.com/documentation)
+The calendar worker calls TheSportsDB's V1 `eventsnextleague.php` schedule endpoint once for each configured league ID and stores normalized, deduplicated fixtures in MongoDB's `calendar_events` collection. The default sample covers football in England, Spain, and Germany plus basketball in the United States. The free endpoint returns only one upcoming event per league; use a larger list to widen league and GEO coverage, keeping that per-league limit in mind. [TheSportsDB schedule documentation](https://www.thesportsdb.com/docs/api)
 
 Run the sync locally with Python 3.12+:
 
@@ -28,11 +40,11 @@ python workers/sync_calendar.py
 
 The worker loads the local `.env`, retries transient API errors, uses short request timeouts, and upserts by source event ID. The backend exposes `GET /api/events` with optional `sport`, ISO country code, `from`, `to`, and `limit` filters (maximum 100 results and a 90-day range).
 
-To run it every six hours, add a GitHub Actions repository secret named `MONGODB_URI`. The `Sync sports calendar` workflow can also be started manually. Optionally set the repository variable `THESPORTSDB_LEAGUE_IDS` to a comma-separated list of league IDs.
+To run it every six hours, add a GitHub Actions repository secret named `MONGODB_URI`. The `Sync sports calendar` workflow can also be started manually. Optionally set the repository variable `THESPORTSDB_LEAGUE_IDS` to a comma-separated list of league IDs; if it is set already, update it to the desired list because it takes precedence over the workflow default.
 
 ## Public holidays and weekends
 
-The calendar API adds a `calendarMarkers` object to each fixture, with a weekend flag and any matching public holidays for its country and local date. Public holidays are fetched from the open [Nager.Date API](https://date.nager.at/Api) for the current and next year, for ISO-2 countries already present in `calendar_events`, and stored in MongoDB's `public_holidays` collection. The worker retries transient failures and upserts records so repeated runs do not create duplicates.
+The calendar API adds a `calendarMarkers` object to each fixture, with a weekend flag and any matching public holidays for its country and local date. Public holidays are fetched from the open [Nager.Date API](https://date.nager.at/Api) for the current and next year and stored in MongoDB's `public_holidays` collection. The worker discovers GEOs from the country codes of events in `calendar_events`, so holiday coverage follows the leagues configured for the sports calendar. It retries transient failures and upserts records so repeated runs do not create duplicates.
 
 Run the holiday sync locally after the sports calendar has at least one fixture:
 
