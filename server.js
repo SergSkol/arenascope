@@ -1,0 +1,102 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const port = Number(process.env.PORT) || 3000;
+const root = path.dirname(fileURLToPath(import.meta.url));
+const publicRoot = path.join(root, 'public');
+const contentTypes = {
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml'
+};
+
+const snapshot = {
+  updatedAt: new Date().toISOString(),
+  metrics: [
+    { label: 'Market attention', value: 78.4, change: 12.8, unit: 'index', series: [42, 48, 45, 54, 51, 59, 55, 62, 58, 69, 64, 74, 69, 78, 72, 81, 76, 84, 79, 91, 82, 88, 79, 86] },
+    { label: 'News momentum', value: 64.2, change: 8.3, unit: 'index', series: [34, 39, 38, 42, 45, 43, 48, 47, 53, 49, 56, 53, 60, 57, 63, 58, 68, 61, 65, 62, 69, 66, 72, 68] },
+    { label: 'Odds volatility', value: 32.8, change: -4.6, unit: 'index', series: [61, 57, 59, 53, 55, 49, 53, 47, 50, 45, 49, 43, 46, 41, 44, 38, 43, 37, 40, 35, 38, 33, 36, 32] },
+    { label: 'Live events', value: 24, change: 6, unit: 'events', series: [12, 14, 11, 16, 13, 18, 16, 20, 17, 19, 15, 21, 18, 23, 17, 20, 16, 22, 18, 24, 19, 21, 17, 24] }
+  ],
+  events: [
+    { sport: 'Football', competition: 'UEFA Champions League', event: 'Real Madrid vs. Manchester City', region: 'Europe', time: '20:00', attention: 94, change: '+18.4%', status: 'UPCOMING', flag: '⚽' },
+    { sport: 'Basketball', competition: 'NBA · Regular season', event: 'Lakers vs. Warriors', region: 'North America', time: '22:30', attention: 87, change: '+12.1%', status: 'LIVE SOON', flag: '🏀' },
+    { sport: 'Tennis', competition: 'ATP · Indian Wells', event: 'Sinner vs. Medvedev', region: 'Global', time: '18:15', attention: 72, change: '+9.6%', status: 'LIVE', flag: '🎾' },
+    { sport: 'Football', competition: 'Premier League', event: 'Arsenal vs. Chelsea', region: 'United Kingdom', time: '19:45', attention: 69, change: '+6.8%', status: 'UPCOMING', flag: '⚽' },
+    { sport: 'Ice hockey', competition: 'NHL · Regular season', event: 'Rangers vs. Bruins', region: 'North America', time: '23:00', attention: 53, change: '+3.2%', status: 'UPCOMING', flag: '🏒' }
+  ],
+  regions: [
+    { name: 'United Kingdom', code: 'GB', value: 86, change: '+14.2%', status: 'live' },
+    { name: 'United States', code: 'US', value: 78, change: '+11.8%', status: 'live' },
+    { name: 'Germany', code: 'DE', value: 71, change: '+9.4%', status: 'live' },
+    { name: 'Spain', code: 'ES', value: 65, change: '+7.1%', status: 'upcoming' },
+    { name: 'Brazil', code: 'BR', value: 58, change: '+4.6%', status: 'upcoming' }
+  ],
+  sources: [
+    { name: 'News coverage', provider: 'GDELT', state: 'Operational', tone: 'good', ago: '2 min ago' },
+    { name: 'Audience interest', provider: 'Wikipedia', state: 'Operational', tone: 'good', ago: '18 min ago' },
+    { name: 'Event schedule', provider: 'Sports data', state: 'Delayed', tone: 'warn', ago: '42 min ago' },
+    { name: 'Odds movement', provider: 'Open odds', state: 'Operational', tone: 'good', ago: '5 min ago' }
+  ]
+};
+
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+    return;
+  }
+
+  if (url.pathname === '/api/health') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ status: 'ok', service: 'arenascope', mode: 'demo' }));
+    return;
+  }
+
+  if (url.pathname === '/api/snapshot') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(snapshot));
+    return;
+  }
+
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    response.writeHead(400).end('Bad request');
+    return;
+  }
+
+  const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const filePath = path.resolve(publicRoot, relativePath);
+  if (filePath !== publicRoot && !filePath.startsWith(`${publicRoot}${path.sep}`)) {
+    response.writeHead(403).end('Forbidden');
+    return;
+  }
+
+  try {
+    const body = await readFile(filePath);
+    response.writeHead(200, { 'Content-Type': contentTypes[path.extname(filePath)] || 'application/octet-stream' });
+    response.end(request.method === 'HEAD' ? undefined : body);
+  } catch (error) {
+    if (error.code === 'ENOENT' && !path.extname(pathname)) {
+      try {
+        const body = await readFile(path.join(publicRoot, 'index.html'));
+        response.writeHead(200, { 'Content-Type': contentTypes['.html'] });
+        response.end(request.method === 'HEAD' ? undefined : body);
+        return;
+      } catch (fallbackError) {
+        console.error(JSON.stringify({ level: 'error', message: 'Static fallback failed', error: fallbackError.message }));
+      }
+    }
+    const status = error.code === 'ENOENT' ? 404 : 500;
+    response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(status === 404 ? 'Not found' : 'Internal server error');
+    if (status === 500) console.error(JSON.stringify({ level: 'error', message: 'Static file read failed', error: error.message }));
+  }
+});
+
+server.listen(port, '0.0.0.0', () => {
+  console.log(JSON.stringify({ level: 'info', message: 'ArenaScope listening', port, mode: 'demo' }));
+});
