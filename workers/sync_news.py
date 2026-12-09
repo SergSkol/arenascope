@@ -20,7 +20,7 @@ from pymongo import MongoClient, UpdateOne
 API_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 HTTP_TIMEOUT = 30
 MAX_ATTEMPTS = 3
-MIN_REQUEST_INTERVAL = 5
+MIN_REQUEST_INTERVAL = 15
 LOOKAHEAD_DAYS = 30
 RETENTION_DAYS = 90
 GDELT_SOURCE_COUNTRY_CODES = {
@@ -71,7 +71,7 @@ def retry_delay(error: HTTPError, attempt: int) -> float:
                 return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
             except (TypeError, ValueError):
                 pass
-    return 2 ** (attempt + 1)
+    return 30 * (2 ** (attempt - 1))
 
 
 def build_query(event: dict) -> tuple[str, str] | None:
@@ -192,6 +192,37 @@ def main() -> int:
                 log("info", "No upcoming fixtures with supported GEOs to analyze")
                 return 0
 
+            eligible_fixtures = []
+            fixture_ids = []
+            for event in fixtures:
+                event_id = str(event.get("sourceEventId") or "")
+                if event_id and build_query(event):
+                    eligible_fixtures.append(event)
+                    fixture_ids.append(event_id)
+                else:
+                    skipped_events += 1
+            recent_snapshots = signals.find(
+                {
+                    "source": "gdelt",
+                    "eventSourceId": {"$in": fixture_ids},
+                    "signalDate": signal_date,
+                    "fetchedAt": {"$gte": now - timedelta(hours=20)},
+                },
+                {"eventSourceId": 1, "_id": 0},
+            )
+            recently_sampled = {item["eventSourceId"] for item in recent_snapshots}
+            eligible_fixtures = [
+                event for event in eligible_fixtures
+                if str(event["sourceEventId"]) not in recently_sampled
+            ]
+            if not eligible_fixtures:
+                log("info", "All upcoming fixtures already have recent news snapshots", fixture_count=len(fixture_ids))
+                return 0
+
+            # Spread GEO queries across six-hour workflow runs instead of querying every fixture at once.
+            fixtures = eligible_fixtures[:1]
+            log("info", "Selected fixture for news sampling", event_id=str(fixtures[0]["sourceEventId"]), remaining_due=len(eligible_fixtures) - 1)
+
             fetched_at = datetime.now(timezone.utc)
             operations: list[UpdateOne] = []
             for event in fixtures:
@@ -233,6 +264,7 @@ def main() -> int:
                 except Exception as error:
                     failed_events.append(event_id)
                     log("error", "GDELT query failed", event_id=event_id, error=type(error).__name__, detail=str(error)[:180])
+                    break
 
             if operations:
                 result = signals.bulk_write(operations, ordered=False)
