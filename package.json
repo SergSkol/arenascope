@@ -1,0 +1,13 @@
+{
+  "name": "arenascope",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sports market attention intelligence dashboard MVP",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
