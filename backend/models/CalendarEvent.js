@@ -13,6 +13,7 @@ const calendarEventSchema = new mongoose.Schema({
   awayTeam: { type: String, default: null },
   venue: { type: String, default: null },
   startAt: { type: Date, required: true },
+  localDate: { type: String, default: null },
   status: { type: String, default: 'scheduled' },
   sourceUpdatedAt: { type: Date, default: null },
   fetchedAt: { type: Date, default: Date.now }

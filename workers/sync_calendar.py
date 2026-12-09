@@ -102,6 +102,7 @@ def normalize(event: dict, league_id: str, fetched_at: datetime) -> dict | None:
         "awayTeam": away,
         "venue": event.get("strVenue") or None,
         "startAt": start_at,
+        "localDate": event.get("dateEventLocal") or event.get("dateEvent") or start_at.date().isoformat(),
         "status": "scheduled",
         "sourceUpdatedAt": None,
         "fetchedAt": fetched_at,
