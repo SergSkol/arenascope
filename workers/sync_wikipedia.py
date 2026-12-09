@@ -186,20 +186,20 @@ def compute_baseline(daily_views: dict[date, int], signal_date: date) -> dict:
     }
 
 
-def build_event_record(event: dict, cache, now: datetime) -> dict | None:
+def build_event_records(event: dict, cache, now: datetime) -> list[dict]:
     country_code = (event.get("countryCode") or "").upper()
     language = LANGUAGES.get(country_code, "en")
     sport = event.get("sport") or "sports"
     home_team = event.get("homeTeam") or ""
     away_team = event.get("awayTeam") or ""
     if not home_team or not away_team:
-        return None
+        return []
 
     home_title = resolve_article(home_team, language, sport, cache)
     away_title = resolve_article(away_team, language, sport, cache)
     if not home_title or not away_title:
         log("warn", "Could not map fixture teams to Wikipedia articles", event_id=event.get("sourceEventId"), home_found=bool(home_title), away_found=bool(away_title))
-        return None
+        return []
 
     # Pageview daily data can arrive more than 24 hours late; query a 15-day range
     # ending two days ago and use the latest date available for both articles.
@@ -209,40 +209,41 @@ def build_event_record(event: dict, cache, now: datetime) -> dict | None:
     away_views = fetch_pageviews(language, away_title, start_date, end_date)
     if not home_views or not away_views:
         log("info", "Pageview history not available for both teams", event_id=event.get("sourceEventId"))
-        return None
+        return []
 
     shared_dates = set(home_views) & set(away_views)
     if not shared_dates:
         log("info", "No shared complete pageview days for fixture", event_id=event.get("sourceEventId"))
-        return None
+        return []
     daily_views = {
         datetime.strptime(day, "%Y%m%d").date(): home_views[day] + away_views[day]
         for day in shared_dates
     }
-    signal_date = max(daily_views)
-    metrics = compute_baseline(daily_views, signal_date)
-    signal_at = datetime.combine(signal_date, datetime.min.time(), tzinfo=timezone.utc)
-    fetched_at = datetime.now(timezone.utc)
-    return {
-        "source": "wikipedia",
-        "eventSourceId": str(event.get("sourceEventId")),
-        "eventName": event.get("eventName") or f"{home_team} vs. {away_team}",
-        "sport": sport,
-        "league": event.get("league") or "Unknown",
-        "countryCode": country_code,
-        "language": language,
-        "homeTeam": home_team,
-        "awayTeam": away_team,
-        "homePageTitle": home_title,
-        "awayPageTitle": away_title,
-        "eventStartAt": event.get("startAt"),
-        "signalDate": signal_at,
-        "windowStart": signal_at - timedelta(days=7),
-        "windowEnd": signal_at,
-        "pageviews": daily_views[signal_date],
-        **metrics,
-        "fetchedAt": fetched_at,
-    }
+    records = []
+    for signal_date in sorted(daily_views):
+        metrics = compute_baseline(daily_views, signal_date)
+        signal_at = datetime.combine(signal_date, datetime.min.time(), tzinfo=timezone.utc)
+        records.append({
+            "source": "wikipedia",
+            "eventSourceId": str(event.get("sourceEventId")),
+            "eventName": event.get("eventName") or f"{home_team} vs. {away_team}",
+            "sport": sport,
+            "league": event.get("league") or "Unknown",
+            "countryCode": country_code,
+            "language": language,
+            "homeTeam": home_team,
+            "awayTeam": away_team,
+            "homePageTitle": home_title,
+            "awayPageTitle": away_title,
+            "eventStartAt": event.get("startAt"),
+            "signalDate": signal_at,
+            "windowStart": signal_at - timedelta(days=7),
+            "windowEnd": signal_at,
+            "pageviews": daily_views[signal_date],
+            **metrics,
+            "fetchedAt": datetime.now(timezone.utc),
+        })
+    return records
 
 
 def main() -> int:
@@ -267,20 +268,22 @@ def main() -> int:
             cache = database["wikipedia_entity_cache"]
             signals.create_index([("source", 1), ("eventSourceId", 1), ("signalDate", 1)], unique=True)
             signals.create_index([("countryCode", 1), ("signalDate", -1)])
+            signals.create_index([("source", 1), ("signalDate", -1)])
             cache.create_index([("language", 1), ("normalizedName", 1)], unique=True)
 
             for event in events:
                 event_id = str(event.get("sourceEventId") or "")
                 try:
-                    record = build_event_record(event, cache, now)
-                    if not record:
+                    records = build_event_records(event, cache, now)
+                    if not records:
                         continue
-                    operations.append(UpdateOne(
+                    operations.extend(UpdateOne(
                         {"source": "wikipedia", "eventSourceId": event_id, "signalDate": record["signalDate"]},
                         {"$set": record},
                         upsert=True,
-                    ))
-                    log("info", "Aggregated team pageviews", event_id=event_id, country_code=record["countryCode"], language=record["language"], pageviews=record["pageviews"], baseline_days=record["baselineDays"])
+                    ) for record in records)
+                    latest = records[-1]
+                    log("info", "Aggregated team pageviews", event_id=event_id, country_code=latest["countryCode"], language=latest["language"], pageviews=latest["pageviews"], baseline_days=latest["baselineDays"], historical_days=len(records))
                 except Exception as error:
                     failed_events.append(event_id)
                     log("error", "Wikipedia pageview collection failed", event_id=event_id, error=type(error).__name__, detail=str(error)[:180])

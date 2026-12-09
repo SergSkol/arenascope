@@ -486,6 +486,112 @@ async function getHypeIndex(url, response) {
   }
 }
 
+function normalizedSignalScore(signal) {
+  if (Number.isFinite(signal?.volumeZScore)) return Math.round(clamp(50 + signal.volumeZScore * 15, 0, 100));
+  if (Number.isFinite(signal?.changePercent)) return Math.round(clamp(50 + clamp(signal.changePercent, -200, 200) * 0.25, 0, 100));
+  return null;
+}
+
+async function getHypeHistory(url, response) {
+  const daysValue = url.searchParams.get('days') || '30';
+  const days = Number(daysValue);
+  if (!/^\d+$/.test(daysValue) || days < 1 || days > 90) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'days must be an integer from 1 to 90' }));
+    return;
+  }
+  const sport = url.searchParams.get('sport')?.trim();
+  if (sport && (sport.length > 40 || /[<>]/.test(sport))) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'sport must be 40 characters or fewer' }));
+    return;
+  }
+  const region = url.searchParams.get('region') || 'Global';
+  const regionCountries = { Europe: ['DE', 'ES'], 'North America': ['US'], 'United Kingdom': ['GB'] };
+  if (region !== 'Global' && !regionCountries[region]) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'region is not supported' }));
+    return;
+  }
+  if (mongoState !== 'connected') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ points: [], source: 'unavailable', updatedAt: null }));
+    return;
+  }
+  try {
+    const now = new Date();
+    const startAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days + 1));
+    const endAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+    const countries = regionCountries[region];
+    const commonFilter = {};
+    if (sport) commonFilter.sport = new RegExp(`^${sport.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    if (countries) commonFilter.countryCode = { $in: countries };
+    const [news, audience, odds] = await Promise.all([
+      NewsSignal.find({ source: 'gdelt', signalDate: { $gte: startAt, $lt: endAt }, ...commonFilter })
+        .select({ _id: 0, eventSourceId: 1, signalDate: 1, volumeZScore: 1, changePercent: 1 })
+        .sort({ signalDate: 1 }).limit(10_000).lean().maxTimeMS(2_000),
+      AudienceInterest.find({ source: 'wikipedia', signalDate: { $gte: startAt, $lt: endAt }, ...commonFilter })
+        .select({ _id: 0, eventSourceId: 1, signalDate: 1, volumeZScore: 1, changePercent: 1 })
+        .sort({ signalDate: 1 }).limit(10_000).lean().maxTimeMS(2_000),
+      OddsSnapshot.find({ snapshotAt: { $gte: startAt, $lt: endAt }, ...commonFilter })
+        .select({ _id: 0, calendarEventSourceId: 1, snapshotAt: 1, bookmakerKey: 1, outcomeName: 1, changePercent: 1 })
+        .sort({ snapshotAt: 1 }).limit(30_000).lean().maxTimeMS(2_000)
+    ]);
+
+    const timeline = new Map();
+    const eventDay = (date, id) => {
+      if (!date || !id) return null;
+      const dateKey = new Date(date).toISOString().slice(0, 10);
+      if (!timeline.has(dateKey)) timeline.set(dateKey, new Map());
+      const events = timeline.get(dateKey);
+      if (!events.has(id)) events.set(id, { news: null, wikipedia: null, oddsSnapshots: new Map() });
+      return events.get(id);
+    };
+    for (const signal of news) {
+      const entry = eventDay(signal.signalDate, signal.eventSourceId);
+      if (entry) entry.news = normalizedSignalScore(signal);
+    }
+    for (const signal of audience) {
+      const entry = eventDay(signal.signalDate, signal.eventSourceId);
+      if (entry) entry.wikipedia = normalizedSignalScore(signal);
+    }
+    for (const record of odds) {
+      const entry = eventDay(record.snapshotAt, record.calendarEventSourceId);
+      if (!entry || !Number.isFinite(record.changePercent)) continue;
+      const snapshotKey = new Date(record.snapshotAt).toISOString();
+      if (!entry.oddsSnapshots.has(snapshotKey)) entry.oddsSnapshots.set(snapshotKey, new Map());
+      const outcomes = entry.oddsSnapshots.get(snapshotKey);
+      if (!outcomes.has(record.outcomeName)) outcomes.set(record.outcomeName, new Map());
+      outcomes.get(record.outcomeName).set(record.bookmakerKey, record.changePercent);
+    }
+
+    const sums = new Map();
+    for (const [date, events] of timeline) {
+      const point = { date, scoreTotal: 0, events: 0, fullCoverage: 0, signals: { news: 0, wikipedia: 0, odds: 0 } };
+      for (const event of events.values()) {
+        const snapshots = [...event.oddsSnapshots.entries()].sort(([a], [b]) => a.localeCompare(b));
+        const latestSnapshot = snapshots.at(-1)?.[1];
+        const outcomeScores = latestSnapshot ? [...latestSnapshot.values()].map((changes) => {
+          const change = median(changes);
+          return { change, score: Math.round(clamp(50 + Math.abs(change) * 5, 0, 100)) };
+        }) : [];
+        const strongestOdds = outcomeScores.sort((a, b) => Math.abs(b.change) - Math.abs(a.change))[0]?.score ?? null;
+        const components = [event.news, event.wikipedia, strongestOdds].filter(Number.isFinite);
+        if (!components.length) continue;
+        point.scoreTotal += components.reduce((sum, score) => sum + score, 0) / components.length;
+        point.events += 1;
+        if (components.length === 3) point.fullCoverage += 1;
+        if (Number.isFinite(event.news)) point.signals.news += 1;
+        if (Number.isFinite(event.wikipedia)) point.signals.wikipedia += 1;
+        if (Number.isFinite(strongestOdds)) point.signals.odds += 1;
+      }
+      if (point.events) sums.set(date, { ...point, score: Math.round(point.scoreTotal / point.events) });
+    }
+    const points = [...sums.values()].sort((a, b) => a.date.localeCompare(b.date)).map(({ scoreTotal, ...point }) => point);
+    const updatedAt = [...news.map((item) => item.signalDate), ...audience.map((item) => item.signalDate), ...odds.map((item) => item.snapshotAt)].sort((a, b) => b - a)[0] || null;
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ points, source: 'mongodb', updatedAt, days, region, sport: sport || null, granularity: 'day' }));
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'Hype history query failed', error: safeMongoError(error) }));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ points: [], source: 'stale', updatedAt: null }));
+  }
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
 
@@ -522,6 +628,11 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/api/hype-index') {
     await getHypeIndex(url, response);
+    return;
+  }
+
+  if (url.pathname === '/api/hype-history') {
+    await getHypeHistory(url, response);
     return;
   }
 
