@@ -33,6 +33,7 @@ const oddsSnapshotSchema = new mongoose.Schema({
 oddsSnapshotSchema.index({ source: 1, oddsEventId: 1, bookmakerKey: 1, marketKey: 1, outcomeName: 1, snapshotAt: 1 }, { unique: true });
 oddsSnapshotSchema.index({ calendarEventSourceId: 1, snapshotAt: -1 });
 oddsSnapshotSchema.index({ countryCode: 1, snapshotAt: -1 });
+oddsSnapshotSchema.index({ snapshotAt: 1 });
 
 const OddsSnapshot = mongoose.models.OddsSnapshot
   ?? mongoose.model('OddsSnapshot', oddsSnapshotSchema);

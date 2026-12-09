@@ -282,6 +282,7 @@ def main() -> int:
             snapshots.create_index([("source", 1), ("oddsEventId", 1), ("bookmakerKey", 1), ("marketKey", 1), ("outcomeName", 1), ("snapshotAt", 1)], unique=True)
             snapshots.create_index([("calendarEventSourceId", 1), ("snapshotAt", -1)])
             snapshots.create_index([("countryCode", 1), ("snapshotAt", -1)])
+            snapshots.create_index([("snapshotAt", 1)])
             calendar_events = list(events_collection.find(event_filter).sort("startAt", 1).limit(1000))
 
             for league_id in league_ids:
