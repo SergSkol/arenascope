@@ -365,6 +365,109 @@ async function getOddsMovements(url, response) {
   }
 }
 
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+async function getHypeIndex(url, response) {
+  const limitValue = url.searchParams.get('limit') || '100';
+  const limit = Number(limitValue);
+  if (!/^\d+$/.test(limitValue) || limit < 1 || limit > 100) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'limit must be an integer from 1 to 100' }));
+    return;
+  }
+  const country = url.searchParams.get('country')?.trim().toUpperCase();
+  if (country && !/^[A-Z]{2}$/.test(country)) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'country must be an ISO-2 code' }));
+    return;
+  }
+  if (mongoState !== 'connected') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: [], source: 'unavailable', updatedAt: null }));
+    return;
+  }
+
+  try {
+    const now = new Date();
+    const eventFilter = { startAt: { $gte: now, $lte: new Date(now.getTime() + 30 * 86_400_000) } };
+    if (country) eventFilter.countryCode = country;
+    const events = await CalendarEvent.find(eventFilter)
+      .select({ _id: 0, sourceEventId: 1, eventName: 1, sport: 1, league: 1, country: 1, countryCode: 1, homeTeam: 1, awayTeam: 1, startAt: 1 })
+      .sort({ startAt: 1 }).limit(limit).lean().maxTimeMS(2_000);
+    const eventIds = events.map((event) => event.sourceEventId);
+    if (!eventIds.length) {
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: [], source: 'mongodb', updatedAt: null, methodology: { version: 1, availableComponents: ['news', 'odds'] } }));
+      return;
+    }
+    const [news, odds] = await Promise.all([
+      NewsSignal.find({ source: 'gdelt', eventSourceId: { $in: eventIds }, signalDate: { $gte: new Date(now.getTime() - 8 * 86_400_000) } })
+        .select({ _id: 0, eventSourceId: 1, articleCount: 1, changePercent: 1, volumeZScore: 1, baselineDays: 1, fetchedAt: 1, signalDate: 1 })
+        .sort({ signalDate: -1 }).limit(eventIds.length * 8).lean().maxTimeMS(2_000),
+      OddsSnapshot.find({ calendarEventSourceId: { $in: eventIds }, snapshotAt: { $gte: new Date(now.getTime() - 3 * 86_400_000) } })
+        .select({ _id: 0, calendarEventSourceId: 1, bookmakerKey: 1, outcomeName: 1, changePercent: 1, snapshotAt: 1 })
+        .sort({ snapshotAt: -1 }).limit(eventIds.length * 200).lean().maxTimeMS(2_000)
+    ]);
+    const newsByEvent = new Map();
+    for (const signal of news) if (!newsByEvent.has(signal.eventSourceId)) newsByEvent.set(signal.eventSourceId, signal);
+    const oddsByEvent = new Map();
+    for (const record of odds) {
+      if (!oddsByEvent.has(record.calendarEventSourceId)) oddsByEvent.set(record.calendarEventSourceId, new Map());
+      const eventRecords = oddsByEvent.get(record.calendarEventSourceId);
+      const key = `${record.outcomeName}:${record.bookmakerKey}`;
+      if (!eventRecords.has(key)) eventRecords.set(key, record);
+    }
+
+    const result = events.map((event) => {
+      const newsSignal = newsByEvent.get(event.sourceEventId);
+      let newsScore = null;
+      let newsBasis = null;
+      if (Number.isFinite(newsSignal?.volumeZScore)) {
+        newsScore = Math.round(clamp(50 + newsSignal.volumeZScore * 15, 0, 100));
+        newsBasis = '7-day z-score';
+      } else if (Number.isFinite(newsSignal?.changePercent)) {
+        newsScore = Math.round(clamp(50 + clamp(newsSignal.changePercent, -200, 200) * 0.25, 0, 100));
+        newsBasis = 'day-over-day change';
+      }
+
+      const latestOdds = [...(oddsByEvent.get(event.sourceEventId)?.values() || [])];
+      const outcomeChanges = new Map();
+      for (const record of latestOdds) {
+        if (!Number.isFinite(record.changePercent)) continue;
+        if (!outcomeChanges.has(record.outcomeName)) outcomeChanges.set(record.outcomeName, []);
+        outcomeChanges.get(record.outcomeName).push(record.changePercent);
+      }
+      const strongestOdds = [...outcomeChanges.entries()]
+        .map(([outcome, changes]) => ({ outcome, medianChangePercent: median(changes), bookmakerCount: changes.length }))
+        .sort((a, b) => Math.abs(b.medianChangePercent) - Math.abs(a.medianChangePercent))[0] || null;
+      const oddsScore = strongestOdds ? Math.round(clamp(50 + Math.abs(strongestOdds.medianChangePercent) * 5, 0, 100)) : null;
+      const components = [newsScore, oddsScore].filter(Number.isFinite);
+      const score = components.length ? Math.round(components.reduce((sum, value) => sum + value, 0) / components.length) : null;
+      const coverage = { available: components.length, total: 2 };
+      return {
+        ...event,
+        score,
+        coverage,
+        status: components.length === 2 ? 'full' : components.length === 1 ? 'partial' : 'waiting',
+        components: {
+          news: { score: newsScore, articleCount: newsSignal?.articleCount ?? null, basis: newsBasis, baselineDays: newsSignal?.baselineDays ?? 0, updatedAt: newsSignal?.fetchedAt ?? null },
+          odds: { score: oddsScore, strongestOutcome: strongestOdds?.outcome ?? null, medianChangePercent: strongestOdds?.medianChangePercent ?? null, bookmakerCount: strongestOdds?.bookmakerCount ?? 0 }
+        }
+      };
+    });
+    const updatedAt = [...news.map((item) => item.fetchedAt), ...odds.map((item) => item.snapshotAt)].sort((a, b) => b - a)[0] || null;
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: result, source: 'mongodb', updatedAt, methodology: { version: 1, formula: 'mean of available news and odds component scores', components: { news: '50 + 15 × volume z-score; otherwise 50 + 0.25 × day-over-day percent change', odds: '50 + 5 × absolute median bookmaker odds change percent for the strongest-moving h2h outcome' } } }));
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'Hype index query failed', error: safeMongoError(error) }));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events: [], source: 'stale', updatedAt: null }));
+  }
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
 
@@ -396,6 +499,11 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/api/odds-movements') {
     await getOddsMovements(url, response);
+    return;
+  }
+
+  if (url.pathname === '/api/hype-index') {
+    await getHypeIndex(url, response);
     return;
   }
 
