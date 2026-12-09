@@ -32,3 +32,8 @@ The service exposes `GET /api/health` for health checks and `GET /api/snapshot` 
 - Explore a world map with countries marked for ongoing and upcoming competitions.
 
 All charts and metrics are illustrative mock data; upstream sports, news, odds, and audience APIs are not connected yet.
+
+## Project layout
+
+- `backend/` — Node.js HTTP server and Mongoose models.
+- `public/` — dashboard HTML, CSS, JavaScript, and favicon.

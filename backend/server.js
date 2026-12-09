@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
-import DashboardSnapshot from './backend/models/DashboardSnapshot.js';
+import DashboardSnapshot from './models/DashboardSnapshot.js';
 
-const root = path.dirname(fileURLToPath(import.meta.url));
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const publicRoot = path.join(root, 'public');
 let mongoState = 'not_configured';
 let retryTimer;
@@ -81,6 +81,15 @@ function safeMongoError(error) {
     .replace(/mongodb(?:\+srv)?:\/\/[^/\s]+@/gi, 'mongodb+srv://[redacted]@');
 }
 
+function databaseNameFromUri(uri) {
+  try {
+    const pathname = new URL(uri).pathname;
+    return pathname.length > 1 ? decodeURIComponent(pathname.slice(1)) : 'arenascope';
+  } catch {
+    return 'arenascope';
+  }
+}
+
 async function connectMongo() {
   const uri = process.env.MONGODB_URI?.trim();
   if (!uri || /mongodb(?:\+srv)?:\/\/username:password@/i.test(uri)) {
@@ -91,9 +100,10 @@ async function connectMongo() {
   if (mongoState === 'connecting' || mongoState === 'connected') return;
 
   mongoState = 'connecting';
+  const databaseName = databaseNameFromUri(uri);
   try {
     await mongoose.connect(uri, {
-      dbName: process.env.MONGODB_DB_NAME || 'arenascope',
+      dbName: databaseName,
       serverSelectionTimeoutMS: 7_000,
       connectTimeoutMS: 7_000,
       maxPoolSize: 5
@@ -104,7 +114,7 @@ async function connectMongo() {
       { upsert: true }
     );
     mongoState = 'connected';
-    console.log(JSON.stringify({ level: 'info', message: 'MongoDB connected', database: process.env.MONGODB_DB_NAME || 'arenascope' }));
+    console.log(JSON.stringify({ level: 'info', message: 'MongoDB connected', database: databaseName }));
   } catch (error) {
     mongoState = 'disconnected';
     console.warn(JSON.stringify({ level: 'warn', message: 'MongoDB connection failed; serving demo snapshot', error: safeMongoError(error) }));
