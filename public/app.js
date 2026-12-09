@@ -25,6 +25,8 @@ let oddsMovements = [];
 let oddsMovementSource = 'loading';
 let hypeScores = [];
 let hypeIndexSource = 'loading';
+let hypeHistory = [];
+let hypeHistorySource = 'loading';
 let activeTab = 'All fixtures';
 let toastTimer;
 const $ = (selector) => document.querySelector(selector);
@@ -58,16 +60,35 @@ function renderMetrics() {
 }
 
 function renderChart() {
-  const values = snapshot.metrics[0].series;
-  const points = values.map((value, index) => ({x:index/(values.length-1)*780,y:205-value/100*190}));
-  const line = points.map((point,index) => `${index?'L':'M'}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
-  const area = `${line} L780,218 L0,218 Z`;
-  const baseline = values.map((_,index) => `${index?'L':'M'}${(index/(values.length-1)*780).toFixed(1)},${(205-54/100*190).toFixed(1)}`).join(' ');
-  const last = points.at(-1);
-  $('#trend-chart').innerHTML = `<defs><linearGradient id="chart-gradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#c8f169" stop-opacity=".2"/><stop offset="100%" stop-color="#c8f169" stop-opacity="0"/></linearGradient></defs><path class="chart-area" d="${area}"/><path class="baseline" d="${baseline}"/><path class="chart-line" d="${line}"/><circle class="chart-point" cx="${last.x}" cy="${last.y}" r="4"/>`;
-  const period = $('#period-filter').value;
-  const labels = period === '24h' ? ['00:00','04:00','08:00','12:00','16:00','20:00','NOW'] : period === '7d' ? ['12 MAR','13 MAR','14 MAR','15 MAR','16 MAR','17 MAR','TODAY'] : ['18 FEB','23 FEB','28 FEB','05 MAR','10 MAR','15 MAR','TODAY'];
-  $('#chart-labels').innerHTML = labels.map((label) => `<span>${label}</span>`).join('');
+  const values = hypeHistory || [];
+  const chart = $('#trend-chart');
+  if (!values.length) {
+    chart.innerHTML = `<text class="chart-empty" x="390" y="112" text-anchor="middle">${hypeHistorySource === 'loading' ? 'Loading historical signals…' : 'No historical hype data for this view yet.'}</text>`;
+    $('#chart-labels').innerHTML = '';
+    $('#chart-summary-value').textContent = '—';
+    $('#chart-summary-change').textContent = 'Waiting for history';
+    $('#chart-summary-period').textContent = hypeHistorySource === 'mongodb' ? 'Run the Wikipedia sync to backfill daily history.' : 'Historical signal unavailable';
+    $('#chart-coverage').textContent = 'No daily points';
+    return;
+  }
+  const points = values.map((point, index) => ({
+    x: values.length === 1 ? 390 : index / (values.length - 1) * 780,
+    y: 205 - point.score / 100 * 190
+  }));
+  const line = points.map((point,index) => `${index ? 'L' : 'M'}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+  const area = `${line} L${points.at(-1).x.toFixed(1)},218 L${points[0].x.toFixed(1)},218 Z`;
+  const baseline = `M0,110 L780,110`;
+  const last = values.at(-1);
+  const markers = points.map((point, index) => `<circle class="chart-point ${index === points.length - 1 ? 'latest' : 'historical'}" cx="${point.x}" cy="${point.y}" r="${index === points.length - 1 ? 4 : 2.5}"><title>${esc(values[index].date)} · Hype ${values[index].score}/100 · ${values[index].events} fixtures · ${values[index].fullCoverage} with 3/3 signals</title></circle>`).join('');
+  chart.innerHTML = `<defs><linearGradient id="chart-gradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#4b91c8" stop-opacity=".2"/><stop offset="100%" stop-color="#4b91c8" stop-opacity="0"/></linearGradient></defs><path class="chart-area" d="${area}"/><path class="baseline" d="${baseline}"/><path class="chart-line" d="${line}"/>${markers}`;
+  $('#chart-summary-value').textContent = last.score.toFixed(1);
+  const change = values.length > 1 ? last.score - values.at(-2).score : null;
+  $('#chart-summary-change').textContent = change === null ? 'First daily point' : `${change > 0 ? '↑' : change < 0 ? '↓' : '→'} ${Math.abs(change).toFixed(1)} pts`;
+  $('#chart-summary-change').classList.toggle('negative', change < 0);
+  $('#chart-summary-period').textContent = values.length > 1 ? 'vs. previous daily point' : 'More points arrive with scheduled syncs';
+  $('#chart-coverage').textContent = `${last.events} fixtures · ${last.fullCoverage} with 3/3 signals`;
+  const labelIndexes = [...new Set([0, Math.floor((values.length - 1) / 4), Math.floor((values.length - 1) / 2), Math.floor(3 * (values.length - 1) / 4), values.length - 1])];
+  $('#chart-labels').innerHTML = labelIndexes.map((index) => `<span>${new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',timeZone:'UTC'}).format(new Date(`${values[index].date}T00:00:00Z`)).toUpperCase()}</span>`).join('');
 }
 
 function renderRegions() {
@@ -200,6 +221,24 @@ async function loadHypeIndex() {
   renderSources();
 }
 
+async function loadHypeHistory() {
+  hypeHistorySource = 'loading';
+  renderChart();
+  try {
+    const params = new URLSearchParams({ days: $('#chart-days').value, region: $('#region-filter').value });
+    if ($('#sport-filter').value !== 'All sports') params.set('sport', $('#sport-filter').value);
+    const response = await fetch(`/api/hype-history?${params}`);
+    if (!response.ok) throw new Error('Hype history unavailable');
+    const data = await response.json();
+    hypeHistory = data.points || [];
+    hypeHistorySource = data.source || 'unknown';
+  } catch {
+    hypeHistory = [];
+    hypeHistorySource = 'unavailable';
+  }
+  renderChart();
+}
+
 function renderSources() {
   const sources = snapshot.sources.map((source) => {
     if (source.provider === 'Wikipedia') {
@@ -224,9 +263,10 @@ function renderSources() {
 function render() { renderMetrics(); renderChart(); renderRegions(); renderEvents(); renderSources(); }
 function showToast(message) { const toast=$('#toast'); toast.textContent=message; toast.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.classList.remove('show'),2800); }
 
-$('#region-filter').addEventListener('change', renderMetrics);
-$('#sport-filter').addEventListener('change', () => { renderMetrics(); renderEvents(); });
-$('#period-filter').addEventListener('change', () => { renderMetrics(); renderChart(); });
+$('#region-filter').addEventListener('change', () => { renderMetrics(); void loadHypeHistory(); });
+$('#sport-filter').addEventListener('change', () => { renderMetrics(); renderEvents(); void loadHypeHistory(); });
+$('#period-filter').addEventListener('change', renderMetrics);
+$('#chart-days').addEventListener('change', () => { void loadHypeHistory(); });
 $('#event-search').addEventListener('input', renderEvents);
 $('#league-filter').addEventListener('change', renderEvents);
 document.querySelectorAll('.table-tab').forEach((tab) => tab.addEventListener('click', () => {
@@ -236,14 +276,14 @@ document.querySelectorAll('.table-tab').forEach((tab) => tab.addEventListener('c
 $('#reset-filters').addEventListener('click', () => {
   $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='24h'; $('#event-search').value=''; $('#league-filter').value='';
   document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All fixtures'));
-  activeTab='All fixtures'; render(); showToast('Filters reset to the global 24-hour view.');
+  activeTab='All fixtures'; render(); void loadHypeHistory(); showToast('Filters reset to the global 24-hour view.');
 });
 $('#export-button').addEventListener('click', () => {
   const rows = [['Event','Sport','Region','Start (UTC)','Attention index','Momentum','Status'], ...snapshot.events.map((event)=>[event.event,event.sport,event.region,event.time,event.attention,event.change,event.status])];
   const csv = rows.map((row)=>row.map((cell)=>`"${String(cell).replaceAll('"','""')}"`).join(',')).join('\n');
   const link=document.createElement('a'); link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); link.download='arenascope-event-radar.csv'; link.click(); URL.revokeObjectURL(link.href); showToast('Event report downloaded as CSV.');
 });
-$('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); void loadHypeIndex(); });
+$('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); void loadHypeIndex(); void loadHypeHistory(); });
 $('#region-list').addEventListener('click',(event)=>{
   const chip=event.target.closest('[data-country-code]');
   if(chip) selectCountry(chip.dataset.countryCode);
@@ -276,4 +316,5 @@ loadCalendar();
 loadNewsSignals();
 loadOddsMovements();
 loadHypeIndex();
+loadHypeHistory();
 fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); const badge=$('.live-state'); badge.innerHTML=`<i></i> ${data.source==='mongodb'?'MONGODB':'DEMO DATA'}`; } }).catch(()=>showToast('Showing cached demo data.'));

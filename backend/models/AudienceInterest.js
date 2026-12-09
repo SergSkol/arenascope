@@ -31,6 +31,7 @@ const audienceInterestSchema = new mongoose.Schema({
 
 audienceInterestSchema.index({ source: 1, eventSourceId: 1, signalDate: 1 }, { unique: true });
 audienceInterestSchema.index({ countryCode: 1, signalDate: -1 });
+audienceInterestSchema.index({ source: 1, signalDate: -1 });
 
 const AudienceInterest = mongoose.models.AudienceInterest
   ?? mongoose.model('AudienceInterest', audienceInterestSchema);

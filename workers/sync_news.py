@@ -187,6 +187,7 @@ def main() -> int:
             signals = database["news_signals"]
             signals.create_index([("source", 1), ("eventSourceId", 1), ("signalDate", 1)], unique=True)
             signals.create_index([("countryCode", 1), ("signalDate", -1)])
+            signals.create_index([("source", 1), ("signalDate", -1)])
             fixtures = list(events.find(event_filter).sort("startAt", 1).limit(100))
             if not fixtures:
                 log("info", "No upcoming fixtures with supported GEOs to analyze")

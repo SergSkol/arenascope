@@ -32,6 +32,7 @@ const newsSignalSchema = new mongoose.Schema({
 newsSignalSchema.index({ source: 1, eventSourceId: 1, signalDate: 1 }, { unique: true });
 newsSignalSchema.index({ countryCode: 1, signalDate: -1 });
 newsSignalSchema.index({ signalDate: -1 });
+newsSignalSchema.index({ source: 1, signalDate: -1 });
 
 const NewsSignal = mongoose.models.NewsSignal
   ?? mongoose.model('NewsSignal', newsSignalSchema);
