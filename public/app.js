@@ -17,7 +17,9 @@ const fallbackSnapshot = {
 };
 
 let snapshot = fallbackSnapshot;
-let activeTab = 'All events';
+let calendarEvents = null;
+let calendarSource = 'loading';
+let activeTab = 'All fixtures';
 let toastTimer;
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -37,11 +39,15 @@ function renderMetrics() {
   const periodFactor = period === '24h' ? 1 : period === '7d' ? .93 : .88;
   const factor = regionFactor * sportFactor * periodFactor;
   $('#metrics').innerHTML = snapshot.metrics.map((metric, index) => {
-    const value = metric.unit === 'events' ? Math.max(1, Math.round(metric.value * (regionFactor * sportFactor))) : (metric.value * factor).toFixed(1);
+    const calendarMetric = metric.unit === 'events' && calendarEvents !== null;
+    const label = calendarMetric ? 'Upcoming fixtures' : metric.label;
+    const value = metric.unit === 'events' ? (calendarMetric ? calendarEvents.length : Math.max(1, Math.round(metric.value * (regionFactor * sportFactor)))) : (metric.value * factor).toFixed(1);
     const isDown = metric.change < 0;
-    const caption = ['vs. 7-day baseline','news volume · 24h','market movement · 24h','across tracked sports'][index];
+    const caption = calendarMetric ? 'TheSportsDB schedule' : ['vs. 7-day baseline','news volume · 24h','market movement · 24h','across tracked sports'][index];
     const sparkColor = isDown ? '#cf4545' : index === 1 ? '#e58a42' : '#377db6';
-    return `<article class="metric-card"><div class="metric-top"><span class="metric-label">${esc(metric.label)}</span><span class="metric-info" title="Aggregated public signal index">i</span></div><div class="metric-bottom"><span class="metric-value">${value}<small>${metric.unit === 'index' ? '/ 100' : ''}</small></span><span class="metric-change ${isDown?'down':''}">${isDown?'↘':'↗'} ${Math.abs(metric.change).toFixed(1)}%</span></div><div class="metric-caption"><span>${caption}</span>${renderSparkline(metric.series, sparkColor)}</div></article>`;
+    const change = calendarMetric ? `<span class="metric-change ${calendarSource==='mongodb'?'':'down'}">${calendarSource==='mongodb'?'SYNCED':'OFFLINE'}</span>` : `<span class="metric-change ${isDown?'down':''}">${isDown?'↘':'↗'} ${Math.abs(metric.change).toFixed(1)}%</span>`;
+    const spark = calendarMetric ? '' : renderSparkline(metric.series, sparkColor);
+    return `<article class="metric-card"><div class="metric-top"><span class="metric-label">${esc(label)}</span><span class="metric-info" title="Aggregated public signal index">i</span></div><div class="metric-bottom"><span class="metric-value">${value}<small>${metric.unit === 'index' ? '/ 100' : ''}</small></span>${change}</div><div class="metric-caption"><span>${caption}</span>${spark}</div></article>`;
   }).join('');
 }
 
@@ -60,20 +66,62 @@ function renderChart() {
 
 function renderRegions() {
   const selected = $('#region-list').dataset.selected;
-  $('#region-list').innerHTML = snapshot.regions.map((region) => `<button class="country-chip ${region.status === 'upcoming' ? 'upcoming' : ''} ${selected === region.code ? 'selected' : ''}" data-country-code="${esc(region.code)}" type="button"><i></i>${esc(region.name)}<span>${region.status === 'upcoming' ? 'Upcoming' : 'Live'}</span></button>`).join('');
-  $('#map-country-count').textContent = snapshot.regions.length;
-  document.querySelectorAll('.map-country').forEach((country) => country.classList.toggle('selected', country.dataset.code === selected));
+  const regions = calendarEvents === null ? snapshot.regions : [...new Map(calendarEvents.filter((event) => event.countryCode).map((event) => [event.countryCode, { code:event.countryCode, name:event.country || event.countryCode, status:event.status === 'live' ? 'live' : 'upcoming' }])).values()];
+  $('#region-list').innerHTML = regions.length ? regions.map((region) => `<button class="country-chip ${region.status === 'upcoming' ? 'upcoming' : ''} ${selected === region.code ? 'selected' : ''}" data-country-code="${esc(region.code)}" type="button"><i></i>${esc(region.name)}<span>${region.status === 'upcoming' ? 'Upcoming' : 'Live'}</span></button>`).join('') : '<span class="map-empty">No countries in the current fixture feed.</span>';
+  $('#map-country-count').textContent = regions.length;
+  document.querySelectorAll('.map-country').forEach((country) => {
+    const region = regions.find((item) => item.code === country.dataset.code);
+    country.style.display = calendarEvents !== null && !region ? 'none' : '';
+    if (region) country.classList.toggle('upcoming', region.status !== 'live');
+    country.classList.toggle('selected', country.dataset.code === selected);
+  });
 }
 
 function renderEvents() {
   const sport = $('#sport-filter').value;
   const query = $('#event-search').value.trim().toLowerCase();
-  let events = snapshot.events.filter((event) => sport === 'All sports' || event.sport === sport);
-  if (activeTab === 'Live now') events = events.filter((event) => event.status === 'LIVE');
-  if (activeTab === 'Upcoming') events = events.filter((event) => event.status !== 'LIVE');
-  if (query) events = events.filter((event) => `${event.event} ${event.competition} ${event.region} ${event.sport}`.toLowerCase().includes(query));
-  $('#event-rows').innerHTML = events.length ? events.map((event) => `<tr><td><div class="event-cell"><span class="event-icon">${event.flag}</span><span class="event-copy"><b>${esc(event.event)}</b><span>${esc(event.competition)}</span></span></div></td><td class="region-cell">${esc(event.region)}</td><td class="time-cell">${esc(event.time)} <span style="color:#657165">UTC</span></td><td><div class="attention-cell"><span class="mini-track"><i style="width:${event.attention}%"></i></span><span class="attention-num">${event.attention}</span></div></td><td class="momentum">${esc(event.change)}</td><td><span class="event-status ${event.status==='LIVE'?'live':''}">${esc(event.status)}</span></td></tr>`).join('') : '<tr><td class="empty-row" colspan="6">No events match these filters.</td></tr>';
-  $('#event-count').textContent = `Showing ${events.length} of 24 events`;
+  const demoEvents = snapshot.events.map((event) => ({ eventName:event.event, sport:event.sport, league:event.competition, country:event.region, startAt:`${new Date().toISOString().slice(0,10)}T${event.time}:00Z`, status:event.status === 'LIVE' ? 'live' : 'scheduled' }));
+  let events = calendarEvents ?? demoEvents;
+  if (sport !== 'All sports') events = events.filter((event) => event.sport === sport || (sport === 'Football' && event.sport === 'Soccer'));
+  const league = $('#league-filter').value;
+  if (league) events = events.filter((event) => event.league === league);
+  if (activeTab === 'Next 7 days') events = events.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
+  if (query) events = events.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
+  const rows = events.map((event) => {
+    const start = new Date(event.startAt);
+    const startText = Number.isNaN(start.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(start);
+    const status = (event.status || 'scheduled').toUpperCase();
+    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><b>${esc(event.eventName || 'Fixture')}</b><span>${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</span></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td><span class="event-status">${esc(status)}</span></td></tr>`;
+  });
+  $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="6">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
+  $('#event-count').textContent = `${events.length} fixture${events.length === 1 ? '' : 's'} shown`;
+  $('#all-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.length;
+  $('#week-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000).length;
+}
+
+function renderLeagueOptions() {
+  const select = $('#league-filter');
+  const current = select.value;
+  const leagues = [...new Set((calendarEvents || []).map((event) => event.league).filter(Boolean))].sort();
+  select.innerHTML = '<option value="">All leagues</option>' + leagues.map((league) => `<option value="${esc(league)}">${esc(league)}</option>`).join('');
+  if (leagues.includes(current)) select.value = current;
+}
+
+async function loadCalendar() {
+  calendarSource = 'loading';
+  try {
+    const response = await fetch('/api/events?limit=100');
+    if (!response.ok) throw new Error('Calendar unavailable');
+    const data = await response.json();
+    calendarEvents = data.events || [];
+    calendarSource = data.source || 'unknown';
+    $('#calendar-source').textContent = `${calendarSource === 'mongodb' ? 'TheSportsDB' : 'Calendar'} · ${data.updatedAt ? `updated ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(new Date(data.updatedAt))} UTC` : calendarSource}`;
+    renderLeagueOptions(); renderEvents(); renderRegions(); renderMetrics();
+  } catch {
+    calendarSource = 'stale';
+    $('#calendar-source').textContent = 'Calendar · cached preview';
+    renderEvents();
+  }
 }
 
 function renderSources() {
@@ -87,21 +135,22 @@ $('#region-filter').addEventListener('change', renderMetrics);
 $('#sport-filter').addEventListener('change', () => { renderMetrics(); renderEvents(); });
 $('#period-filter').addEventListener('change', () => { renderMetrics(); renderChart(); });
 $('#event-search').addEventListener('input', renderEvents);
+$('#league-filter').addEventListener('change', renderEvents);
 document.querySelectorAll('.table-tab').forEach((tab) => tab.addEventListener('click', () => {
   document.querySelectorAll('.table-tab').forEach((item) => item.classList.remove('active'));
   tab.classList.add('active'); activeTab = tab.dataset.tab; renderEvents();
 }));
 $('#reset-filters').addEventListener('click', () => {
-  $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='24h'; $('#event-search').value='';
-  document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All events'));
-  activeTab='All events'; render(); showToast('Filters reset to the global 24-hour view.');
+  $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='24h'; $('#event-search').value=''; $('#league-filter').value='';
+  document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All fixtures'));
+  activeTab='All fixtures'; render(); showToast('Filters reset to the global 24-hour view.');
 });
 $('#export-button').addEventListener('click', () => {
   const rows = [['Event','Sport','Region','Start (UTC)','Attention index','Momentum','Status'], ...snapshot.events.map((event)=>[event.event,event.sport,event.region,event.time,event.attention,event.change,event.status])];
   const csv = rows.map((row)=>row.map((cell)=>`"${String(cell).replaceAll('"','""')}"`).join(',')).join('\n');
   const link=document.createElement('a'); link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); link.download='arenascope-event-radar.csv'; link.click(); URL.revokeObjectURL(link.href); showToast('Event report downloaded as CSV.');
 });
-$('#all-events').addEventListener('click',()=>showToast('You are viewing the full demo event list.'));
+$('#all-events').addEventListener('click',loadCalendar);
 $('#region-list').addEventListener('click',(event)=>{
   const chip=event.target.closest('[data-country-code]');
   if(chip) selectCountry(chip.dataset.countryCode);
@@ -116,10 +165,12 @@ $('#world-map').addEventListener('keydown',(event)=>{
 });
 function selectCountry(code) {
   const country=snapshot.regions.find((region)=>region.code===code);
-  if(!country) return;
+  const fixtures=calendarEvents?.filter((event)=>event.countryCode===code) || [];
+  const name=fixtures[0]?.country || country?.name || code;
+  if(!country && !fixtures.length) return;
   $('#region-list').dataset.selected=code;
   renderRegions();
-  showToast(`${country.name}: ${country.status === 'upcoming' ? 'upcoming' : 'live'} competitions · attention ${country.value}/100.`);
+  showToast(calendarEvents === null ? `${name}: ${country.status === 'upcoming' ? 'upcoming' : 'live'} competitions · attention ${country.value}/100.` : `${name}: ${fixtures.length} upcoming fixture${fixtures.length === 1 ? '' : 's'} in the calendar.`);
 }
 $('#region-view').addEventListener('click',()=>showToast('Select a highlighted country to inspect its competition status.'));
 document.querySelectorAll('.nav-item').forEach((item)=>item.addEventListener('click',()=>{
@@ -128,4 +179,5 @@ document.querySelectorAll('.nav-item').forEach((item)=>item.addEventListener('cl
 $('#current-date').textContent = new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'2-digit',month:'long',year:'numeric'}).format(new Date()).toUpperCase();
 
 render();
+loadCalendar();
 fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); const badge=$('.live-state'); badge.innerHTML=`<i></i> ${data.source==='mongodb'?'MONGODB':'DEMO DATA'}`; } }).catch(()=>showToast('Showing cached demo data.'));
