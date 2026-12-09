@@ -132,7 +132,7 @@ def main() -> int:
     load_local_env()
     mongo_uri = os.getenv("MONGODB_URI")
     api_key = os.getenv("THESPORTSDB_API_KEY", "123")
-    league_ids = [value.strip() for value in os.getenv("THESPORTSDB_LEAGUE_IDS", "4328").split(",") if value.strip()]
+    league_ids = [value.strip() for value in os.getenv("THESPORTSDB_LEAGUE_IDS", "4328,4335,4331,4387").split(",") if value.strip()]
     if not mongo_uri:
         log("error", "MONGODB_URI is required")
         return 2
