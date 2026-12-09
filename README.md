@@ -30,6 +30,18 @@ The worker loads the local `.env`, retries transient API errors, uses short requ
 
 To run it every six hours, add a GitHub Actions repository secret named `MONGODB_URI`. The `Sync sports calendar` workflow can also be started manually. Optionally set the repository variable `THESPORTSDB_LEAGUE_IDS` to a comma-separated list of league IDs.
 
+## Public holidays and weekends
+
+The calendar API adds a `calendarMarkers` object to each fixture, with a weekend flag and any matching public holidays for its country and local date. Public holidays are fetched from the open [Nager.Date API](https://date.nager.at/Api) for the current and next year, for ISO-2 countries already present in `calendar_events`, and stored in MongoDB's `public_holidays` collection. The worker retries transient failures and upserts records so repeated runs do not create duplicates.
+
+Run the holiday sync locally after the sports calendar has at least one fixture:
+
+```bash
+python workers/sync_holidays.py
+```
+
+The `Sync public holidays` GitHub Actions workflow runs weekly and can also be started manually. It uses the same `MONGODB_URI` repository secret as the sports calendar workflow. A fixture's weekend marker is computed from its local event date, so it remains available even if a holiday sync has not run yet.
+
 ## Deploy to Render
 
 1. Push this repository to GitHub or GitLab.
