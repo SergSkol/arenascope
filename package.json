@@ -5,7 +5,7 @@
   "description": "Sports market attention intelligence dashboard MVP",
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node backend/server.js"
   },
   "engines": {
     "node": ">=20.19.0"
