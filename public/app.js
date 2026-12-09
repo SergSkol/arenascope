@@ -23,6 +23,8 @@ let newsSignals = null;
 let newsSignalSource = 'loading';
 let oddsMovements = [];
 let oddsMovementSource = 'loading';
+let hypeScores = [];
+let hypeIndexSource = 'loading';
 let activeTab = 'All fixtures';
 let toastTimer;
 const $ = (selector) => document.querySelector(selector);
@@ -96,6 +98,7 @@ function renderEvents() {
     if (!newsByEvent.has(signal.eventSourceId)) newsByEvent.set(signal.eventSourceId, signal);
   }
   const oddsByEvent = new Map((oddsMovements || []).map((movement) => [movement.calendarEventSourceId, movement]));
+  const hypeByEvent = new Map((hypeScores || []).map((item) => [item.sourceEventId, item]));
   const rows = events.map((event) => {
     const start = new Date(event.startAt);
     const startText = Number.isNaN(start.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(start);
@@ -109,9 +112,15 @@ function renderEvents() {
     const odds = oddsByEvent.get(event.sourceEventId);
     const strongest = odds?.strongestMove;
     const oddsCell = strongest ? `<span class="odds-move ${strongest.medianChangePercent > 0 ? 'odds-up' : strongest.medianChangePercent < 0 ? 'odds-down' : ''}" title="${esc(`${strongest.outcome}: ${strongest.medianPrice?.toFixed(2) ?? '—'} median decimal odds · median change across ${strongest.bookmakerCount} bookmaker${strongest.bookmakerCount === 1 ? '' : 's'} since previous snapshot`)}">${strongest.medianChangePercent > 0 ? '↑' : '↓'} ${Math.abs(strongest.medianChangePercent).toFixed(1)}%</span>` : odds ? '<span class="odds-tracking" title="Baseline recorded; movement appears after the next scheduled snapshot">Baseline</span>' : `<span class="news-empty" title="${oddsMovementSource === 'mongodb' ? 'No bookmaker odds matched for this fixture' : 'Odds feed unavailable'}">—</span>`;
-    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><b>${esc(event.eventName || 'Fixture')}</b><span>${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</span></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td class="odds-cell">${oddsCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
+    const hype = hypeByEvent.get(event.sourceEventId);
+    const newsPart = hype?.components.news.score === null || hype?.components.news.score === undefined ? 'News: not ready' : `News: ${hype.components.news.score}/100`;
+    const oddsPart = hype?.components.odds.score === null || hype?.components.odds.score === undefined ? 'Odds: not ready' : `Odds: ${hype.components.odds.score}/100`;
+    const hypeCell = hype?.score === null || hype?.score === undefined
+      ? `<span class="hype-waiting" title="${hypeIndexSource === 'mongodb' ? `${newsPart}; ${oddsPart}` : 'Hype index unavailable'}">Waiting</span>`
+      : `<span class="hype-score ${hype.status === 'partial' ? 'partial' : ''}" title="${esc(`Experimental public-signal proxy · ${newsPart} · ${oddsPart} · ${hype.coverage.available}/${hype.coverage.total} signals available`)}">${hype.score}<small>${hype.coverage.available}/2</small></span>`;
+    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><b>${esc(event.eventName || 'Fixture')}</b><span>${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</span></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td class="odds-cell">${oddsCell}</td><td class="hype-cell">${hypeCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
   });
-  $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="9">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
+  $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="10">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
   $('#event-count').textContent = `${events.length} fixture${events.length === 1 ? '' : 's'} shown`;
   $('#all-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.length;
   $('#week-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000).length;
@@ -174,6 +183,21 @@ async function loadOddsMovements() {
   renderSources();
 }
 
+async function loadHypeIndex() {
+  hypeIndexSource = 'loading';
+  try {
+    const response = await fetch('/api/hype-index?limit=100');
+    if (!response.ok) throw new Error('Hype index unavailable');
+    const data = await response.json();
+    hypeScores = data.events || [];
+    hypeIndexSource = data.source || 'unknown';
+  } catch {
+    hypeScores = [];
+    hypeIndexSource = 'unavailable';
+  }
+  renderEvents();
+}
+
 function renderSources() {
   const sources = snapshot.sources.map((source) => {
     if (source.provider === 'Open odds') {
@@ -212,7 +236,7 @@ $('#export-button').addEventListener('click', () => {
   const csv = rows.map((row)=>row.map((cell)=>`"${String(cell).replaceAll('"','""')}"`).join(',')).join('\n');
   const link=document.createElement('a'); link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); link.download='arenascope-event-radar.csv'; link.click(); URL.revokeObjectURL(link.href); showToast('Event report downloaded as CSV.');
 });
-$('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); });
+$('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); void loadHypeIndex(); });
 $('#region-list').addEventListener('click',(event)=>{
   const chip=event.target.closest('[data-country-code]');
   if(chip) selectCountry(chip.dataset.countryCode);
@@ -244,4 +268,5 @@ render();
 loadCalendar();
 loadNewsSignals();
 loadOddsMovements();
+loadHypeIndex();
 fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); const badge=$('.live-state'); badge.innerHTML=`<i></i> ${data.source==='mongodb'?'MONGODB':'DEMO DATA'}`; } }).catch(()=>showToast('Showing cached demo data.'));

@@ -2,7 +2,7 @@
 
 ArenaScope is an MVP dashboard for sports calendars and market attention intelligence. Calendar fixtures come from TheSportsDB, event news coverage is aggregated from GDELT, and bookmaker odds movement is collected from The Odds API; other demand and trend indicators remain illustrative sample data.
 
-> **Scope:** Most dashboard indices use illustrative sample data. GDELT article counts are public media-coverage proxies; public sources do not expose private operator deposits, wagers, revenue, or individual user behavior.
+> **Scope:** The pre-match hype score is an experimental index built from available public news and odds signals. Other dashboard indices may use illustrative sample data. Public sources do not expose private operator deposits, wagers, revenue, or individual user behavior; the score is not a forecast of registrations or deposits.
 
 ## Run locally
 
@@ -79,6 +79,12 @@ The `Sync odds movement` GitHub Actions workflow runs twice daily (at 05:45 and 
 
 `GET /api/odds-movements` returns recent per-fixture movement summaries and accepts optional `country`, `sport`, and `limit` filters.
 
+## Pre-match hype index
+
+`GET /api/hype-index` calculates a per-fixture 0–100 experimental score for upcoming events using the available GDELT and bookmaker data. News uses `50 + 15 × volume z-score` when a seven-day baseline exists, or `50 + 0.25 × day-over-day percent change` while that baseline is unavailable. Odds uses `50 + 5 × the absolute median percentage move` for the strongest-moving head-to-head outcome, capped at 100. Both components are centered at 50 when there is no measured change. The score is the unweighted mean of components that are available. The UI shows coverage (`1/2` or `2/2`) and the component values in the tooltip; with no usable components it displays `Waiting`.
+
+This first version does not include Wikipedia search/pageview signals or public-holiday timing in the score. News z-scores need seven prior daily observations, and the GDELT source may be unavailable due to rate limiting. A partial score is directional and should not be read as a prediction of registrations, deposits, or operator revenue.
+
 ## Known data-source limitations
 
 | Source | Limitation |
@@ -96,18 +102,19 @@ These are public attention and calendar signals; they do not represent operator 
 2. In Render, choose **New → Blueprint** and connect the repository.
 3. Render reads `render.yaml`, installs dependencies, and starts the web service. Add the real `MONGODB_URI` in the Render environment settings; `.env` is local and is excluded from Git.
 
-The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, `GET /api/events` for calendar fixtures, `GET /api/news-signals` for GDELT aggregates, and `GET /api/odds-movements` for odds snapshots. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint. Keep `THE_ODDS_API_KEY` in GitHub Actions only; the Render API reads stored snapshots from MongoDB and does not call The Odds API.
+The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, `GET /api/events` for calendar fixtures, `GET /api/news-signals` for GDELT aggregates, `GET /api/odds-movements` for odds snapshots, and `GET /api/hype-index` for per-event scores. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint. Keep `THE_ODDS_API_KEY` in GitHub Actions only; the Render API reads stored snapshots from MongoDB and does not call The Odds API.
 
 ## MVP interactions
 
 - Filter by region, sport, and time window.
 - Search fixtures and filter them by sport and league.
 - View GDELT news-coverage counts and bookmaker odds movement for upcoming fixtures.
+- Compare the available public-signal components behind the experimental pre-match hype score.
 - Export the event radar to CSV.
 - View regional attention and public data-source status.
 - Explore a world map of country-level GEOs marked for ongoing and upcoming competitions.
 
-The market attention, news, and regional interest indicators remain illustrative mock data. Odds movement is aggregated from bookmaker prices and does not represent operator deposits, wagers, revenue, or individual behavior.
+The market attention, news, and regional interest indicators remain illustrative mock data. Odds movement and the experimental hype score use aggregated bookmaker prices and available news coverage; they do not represent operator deposits, wagers, revenue, or individual behavior.
 
 ## Project layout
 
