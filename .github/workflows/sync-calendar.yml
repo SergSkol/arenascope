@@ -21,4 +21,4 @@ jobs:
         run: python workers/sync_calendar.py
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          THESPORTSDB_LEAGUE_IDS: ${{ vars.THESPORTSDB_LEAGUE_IDS || '4328' }}
+          THESPORTSDB_LEAGUE_IDS: ${{ vars.THESPORTSDB_LEAGUE_IDS || '4328,4335,4331,4387' }}

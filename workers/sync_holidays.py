@@ -1,4 +1,4 @@
-"""Sync public holidays for countries represented in the sports calendar."""
+"""Sync public holidays for configured countries or calendar countries."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def main() -> int:
             events = database["calendar_events"]
             collection = database["public_holidays"]
             collection.create_index([("countryCode", 1), ("date", 1), ("name", 1)], unique=True)
-            country_codes = sorted({code for code in events.distinct("countryCode") if isinstance(code, str) and len(code) == 2})
+            country_codes = sorted({code.upper() for code in events.distinct("countryCode") if isinstance(code, str) and len(code) == 2 and code.isalpha()})
             if not country_codes:
                 log("info", "No ISO-2 event countries found; sync the sports calendar first")
                 return 0
