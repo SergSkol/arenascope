@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from pymongo import MongoClient, UpdateOne
+from pymongo.errors import ServerSelectionTimeoutError
 
 
 API_ROOT = "https://www.thesportsdb.com/api/v1/json"
@@ -27,6 +29,14 @@ COUNTRY_CODES = {
 
 def log(level: str, message: str, **fields: object) -> None:
     print(json.dumps({"level": level, "message": message, **fields}, ensure_ascii=False))
+
+
+def mongo_error_detail(error: Exception) -> str:
+    detail = str(error).replace("\n", " ")[:1200]
+    detail = re.sub(r"mongodb(?:\+srv)?://[^@\s]+@", "mongodb+srv://[redacted]@", detail, flags=re.IGNORECASE)
+    if isinstance(error, ServerSelectionTimeoutError):
+        return f"{type(error).__name__}: {detail}. Check Atlas Network Access for this runner's outbound IP and confirm the cluster hostname in MONGODB_URI."
+    return f"{type(error).__name__}: {detail}"
 
 
 def load_local_env() -> None:
@@ -166,7 +176,7 @@ def main() -> int:
             else:
                 log("info", "No upcoming fixtures returned", league_count=len(league_ids))
     except Exception as error:
-        log("error", "MongoDB calendar write failed", error=type(error).__name__)
+        log("error", "MongoDB calendar write failed", error=mongo_error_detail(error))
         return 1
 
     if failed_leagues:
