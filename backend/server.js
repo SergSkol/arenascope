@@ -257,7 +257,10 @@ const server = createServer(async (request, response) => {
 
   try {
     const body = await readFile(filePath);
-    response.writeHead(200, { 'Content-Type': contentTypes[path.extname(filePath)] || 'application/octet-stream' });
+    response.writeHead(200, {
+      'Content-Type': contentTypes[path.extname(filePath)] || 'application/octet-stream',
+      'Cache-Control': 'no-store'
+    });
     response.end(request.method === 'HEAD' ? undefined : body);
   } catch (error) {
     if (error.code === 'ENOENT' && !path.extname(pathname)) {
