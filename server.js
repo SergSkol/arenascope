@@ -2,10 +2,13 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import mongoose from 'mongoose';
+import DashboardSnapshot from './backend/models/DashboardSnapshot.js';
 
-const port = Number(process.env.PORT) || 3000;
 const root = path.dirname(fileURLToPath(import.meta.url));
 const publicRoot = path.join(root, 'public');
+let mongoState = 'not_configured';
+let retryTimer;
 const contentTypes = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
@@ -13,7 +16,7 @@ const contentTypes = {
   '.svg': 'image/svg+xml'
 };
 
-const snapshot = {
+const demoSnapshot = {
   updatedAt: new Date().toISOString(),
   metrics: [
     { label: 'Market attention', value: 78.4, change: 12.8, unit: 'index', series: [42, 48, 45, 54, 51, 59, 55, 62, 58, 69, 64, 74, 69, 78, 72, 81, 76, 84, 79, 91, 82, 88, 79, 86] },
@@ -43,6 +46,99 @@ const snapshot = {
   ]
 };
 
+async function loadEnvironment() {
+  try {
+    const contents = await readFile(path.join(root, '.env'), 'utf8');
+    for (const line of contents.split(/\r?\n/)) {
+      const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+      if (!match || Object.hasOwn(process.env, match[1])) continue;
+      let value = match[2];
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      } else {
+        value = value.replace(/\s+#.*$/, '');
+      }
+      process.env[match[1]] = value;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.error(JSON.stringify({ level: 'error', message: 'Could not load local environment file', error: error.message }));
+    }
+  }
+}
+
+function scheduleMongoRetry() {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    void connectMongo();
+  }, 30_000);
+  retryTimer.unref();
+}
+
+function safeMongoError(error) {
+  return String(error.message || error.name || 'MongoDB error')
+    .replace(/mongodb(?:\+srv)?:\/\/[^/\s]+@/gi, 'mongodb+srv://[redacted]@');
+}
+
+async function connectMongo() {
+  const uri = process.env.MONGODB_URI?.trim();
+  if (!uri || /mongodb(?:\+srv)?:\/\/username:password@/i.test(uri)) {
+    mongoState = 'not_configured';
+    console.log(JSON.stringify({ level: 'info', message: 'MongoDB URI is not configured; using demo snapshot' }));
+    return;
+  }
+  if (mongoState === 'connecting' || mongoState === 'connected') return;
+
+  mongoState = 'connecting';
+  try {
+    await mongoose.connect(uri, {
+      dbName: process.env.MONGODB_DB_NAME || 'arenascope',
+      serverSelectionTimeoutMS: 7_000,
+      connectTimeoutMS: 7_000,
+      maxPoolSize: 5
+    });
+    await DashboardSnapshot.updateOne(
+      { key: 'main' },
+      { $setOnInsert: { key: 'main', data: demoSnapshot, updatedAt: new Date() } },
+      { upsert: true }
+    );
+    mongoState = 'connected';
+    console.log(JSON.stringify({ level: 'info', message: 'MongoDB connected', database: process.env.MONGODB_DB_NAME || 'arenascope' }));
+  } catch (error) {
+    mongoState = 'disconnected';
+    console.warn(JSON.stringify({ level: 'warn', message: 'MongoDB connection failed; serving demo snapshot', error: safeMongoError(error) }));
+    scheduleMongoRetry();
+  }
+}
+
+mongoose.connection.on('disconnected', () => {
+  if (mongoState === 'connected') {
+    mongoState = 'disconnected';
+    console.warn(JSON.stringify({ level: 'warn', message: 'MongoDB disconnected; serving demo snapshot' }));
+    scheduleMongoRetry();
+  }
+});
+mongoose.connection.on('error', (error) => {
+  console.warn(JSON.stringify({ level: 'warn', message: 'MongoDB reported a connection error', error: safeMongoError(error) }));
+});
+
+async function getSnapshot() {
+  if (mongoState !== 'connected') return { ...demoSnapshot, source: 'demo' };
+  try {
+    const savedSnapshot = await DashboardSnapshot.findOne({ key: 'main' })
+      .select({ data: 1, updatedAt: 1, _id: 0 })
+      .lean()
+      .maxTimeMS(1_500);
+    if (savedSnapshot?.data) {
+      return { ...savedSnapshot.data, updatedAt: savedSnapshot.updatedAt, source: 'mongodb' };
+    }
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'MongoDB snapshot read failed; serving demo snapshot', error: safeMongoError(error) }));
+  }
+  return { ...demoSnapshot, source: 'demo' };
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
 
@@ -52,11 +148,12 @@ const server = createServer(async (request, response) => {
   }
 
   if (url.pathname === '/api/health') {
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ status: 'ok', service: 'arenascope', mode: 'demo' }));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ status: 'ok', service: 'arenascope', database: mongoState, mode: mongoState === 'connected' ? 'mongodb' : 'demo' }));
     return;
   }
 
   if (url.pathname === '/api/snapshot') {
+    const snapshot = await getSnapshot();
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(snapshot));
     return;
   }
@@ -97,6 +194,10 @@ const server = createServer(async (request, response) => {
   }
 });
 
+await loadEnvironment();
+const port = Number(process.env.PORT) || 3000;
+void connectMongo();
+
 server.listen(port, '0.0.0.0', () => {
-  console.log(JSON.stringify({ level: 'info', message: 'ArenaScope listening', port, mode: 'demo' }));
+  console.log(JSON.stringify({ level: 'info', message: 'ArenaScope listening', port }));
 });

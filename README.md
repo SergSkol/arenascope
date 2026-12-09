@@ -6,22 +6,22 @@ ArenaScope is an MVP dashboard for sports market attention and trend intelligenc
 
 ## Run locally
 
-Requirements: Node.js 20 or newer and npm.
+Requirements: Node.js 20.19 or newer and npm.
 
 ```bash
 npm install
 npm start
 ```
 
-Open `http://localhost:3000`. The app needs no API keys or database for the demo. `PORT` is optional locally and is assigned by Render in production.
+Copy `.env.example` to `.env`, replace `username:password` in `MONGODB_URI` with a MongoDB Atlas database user's credentials, then run the app. If the URI is missing or still has the example placeholders, the app continues in demo mode and serves its illustrative data. `PORT` is optional locally and is assigned by Render in production.
 
 ## Deploy to Render
 
 1. Push this repository to GitHub or GitLab.
 2. In Render, choose **New → Blueprint** and connect the repository.
-3. Render reads `render.yaml`, installs dependencies, and starts the web service. No secrets or environment variables are required for the mockup.
+3. Render reads `render.yaml`, installs dependencies, and starts the web service. Add the real `MONGODB_URI` in the Render environment settings; `.env` is local and is excluded from Git.
 
-The service exposes `GET /api/health` for health checks and `GET /api/snapshot` for the dashboard's demo data.
+The service exposes `GET /api/health` for health checks and `GET /api/snapshot` for the dashboard snapshot. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint.
 
 ## MVP interactions
 
