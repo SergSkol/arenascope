@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import DashboardSnapshot from './models/DashboardSnapshot.js';
 import CalendarEvent from './models/CalendarEvent.js';
+import PublicHoliday from './models/PublicHoliday.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const publicRoot = path.join(root, 'public');
@@ -205,10 +206,34 @@ async function getCalendarEvents(url, response) {
     const filter = { startAt: { $gte: startAt, $lt: endAt } };
     if (sport) filter.sport = new RegExp(`^${sport.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
     if (country) filter.countryCode = country;
-    const [events, latest] = await Promise.all([
+    const [storedEvents, latest] = await Promise.all([
       CalendarEvent.find(filter).sort({ startAt: 1 }).limit(limit).lean().maxTimeMS(2_000),
       CalendarEvent.findOne(filter).sort({ fetchedAt: -1 }).select({ fetchedAt: 1, _id: 0 }).lean().maxTimeMS(2_000)
     ]);
+    let holidays = [];
+    const countryCodes = [...new Set(storedEvents.map((event) => event.countryCode).filter(Boolean))];
+    const eventDates = storedEvents.map((event) => event.localDate || event.startAt.toISOString().slice(0, 10)).sort();
+    if (countryCodes.length && eventDates.length) {
+      try {
+        holidays = await PublicHoliday.find({
+          countryCode: { $in: countryCodes },
+          date: { $gte: new Date(`${eventDates[0]}T00:00:00.000Z`), $lte: new Date(`${eventDates.at(-1)}T23:59:59.999Z`) },
+          $or: [{ global: true }, { counties: { $exists: false } }, { counties: { $size: 0 } }]
+        }).select({ countryCode: 1, date: 1, name: 1, localName: 1, global: 1, _id: 0 }).lean().maxTimeMS(1_500);
+      } catch (error) {
+        console.warn(JSON.stringify({ level: 'warn', message: 'Holiday overlay query failed', error: safeMongoError(error) }));
+      }
+    }
+    const holidaysByDate = new Map();
+    for (const holiday of holidays) {
+      const dateKey = `${holiday.countryCode}:${holiday.date.toISOString().slice(0, 10)}`;
+      holidaysByDate.set(dateKey, [...(holidaysByDate.get(dateKey) || []), { name: holiday.name, localName: holiday.localName, global: holiday.global }]);
+    }
+    const events = storedEvents.map((event) => {
+      const localDate = event.localDate || event.startAt.toISOString().slice(0, 10);
+      const day = new Date(`${localDate}T00:00:00.000Z`).getUTCDay();
+      return { ...event, localDate, calendarMarkers: { weekend: day === 0 || day === 6, holidays: holidaysByDate.get(`${event.countryCode}:${localDate}`) || [] } };
+    });
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events, source: 'mongodb', updatedAt: latest?.fetchedAt || null }));
   } catch (error) {
     console.warn(JSON.stringify({ level: 'warn', message: 'Calendar query failed', error: safeMongoError(error) }));
