@@ -19,6 +19,8 @@ const fallbackSnapshot = {
 let snapshot = fallbackSnapshot;
 let calendarEvents = null;
 let calendarSource = 'loading';
+let newsSignals = null;
+let newsSignalSource = 'loading';
 let activeTab = 'All fixtures';
 let toastTimer;
 const $ = (selector) => document.querySelector(selector);
@@ -87,15 +89,23 @@ function renderEvents() {
   if (league) events = events.filter((event) => event.league === league);
   if (activeTab === 'Next 7 days') events = events.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
   if (query) events = events.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
+  const newsByEvent = new Map();
+  for (const signal of newsSignals || []) {
+    if (!newsByEvent.has(signal.eventSourceId)) newsByEvent.set(signal.eventSourceId, signal);
+  }
   const rows = events.map((event) => {
     const start = new Date(event.startAt);
     const startText = Number.isNaN(start.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(start);
     const status = (event.status || 'scheduled').toUpperCase();
     const markers = event.calendarMarkers || { weekend:new Date(`${event.localDate || event.startAt.slice(0,10)}T00:00:00Z`).getUTCDay()%6===0, holidays:[] };
     const dayTags = [markers.weekend ? '<span class="day-tag weekend">Weekend</span>' : '', ...(markers.holidays || []).map((holiday) => `<span class="day-tag holiday" title="${esc(holiday.localName || holiday.name)}">Holiday: ${esc(holiday.name)}</span>`)].filter(Boolean).join(' ');
-    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><b>${esc(event.eventName || 'Fixture')}</b><span>${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</span></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
+    const newsSignal = newsByEvent.get(event.sourceEventId);
+    const newsCell = newsSignal
+      ? `<span class="news-count" title="${esc(newsSignal.articleDelta === null ? 'No previous daily snapshot yet' : `${newsSignal.articleDelta > 0 ? '+' : ''}${newsSignal.articleDelta} vs previous day`)}">${Number(newsSignal.articleCount).toLocaleString('en-GB')}</span>`
+      : `<span class="news-empty" title="${newsSignalSource === 'mongodb' ? 'No GDELT snapshot for this fixture yet' : 'GDELT signal unavailable'}">—</span>`;
+    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><b>${esc(event.eventName || 'Fixture')}</b><span>${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</span></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
   });
-  $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="7">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
+  $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="8">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
   $('#event-count').textContent = `${events.length} fixture${events.length === 1 ? '' : 's'} shown`;
   $('#all-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.length;
   $('#week-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000).length;
@@ -126,8 +136,31 @@ async function loadCalendar() {
   }
 }
 
+async function loadNewsSignals() {
+  newsSignalSource = 'loading';
+  try {
+    const response = await fetch('/api/news-signals?limit=100');
+    if (!response.ok) throw new Error('News signals unavailable');
+    const data = await response.json();
+    newsSignals = data.signals || [];
+    newsSignalSource = data.source || 'unknown';
+  } catch {
+    newsSignals = [];
+    newsSignalSource = 'unavailable';
+  }
+  renderEvents();
+  renderSources();
+}
+
 function renderSources() {
-  $('#source-list').innerHTML = snapshot.sources.map((source,index) => `<div class="source-row"><span class="source-icon">${['N','A','E','O'][index]}</span><span class="source-copy"><b>${esc(source.name)}</b><small>${esc(source.provider)}</small></span><span class="source-state"><b class="${source.tone==='warn'?'warn':''}">${esc(source.state)}</b><small>${esc(source.ago)}</small></span></div>`).join('');
+  const sources = snapshot.sources.map((source) => {
+    if (source.provider !== 'GDELT') return source;
+    const latest = [...(newsSignals || [])].sort((a,b) => new Date(b.fetchedAt) - new Date(a.fetchedAt))[0];
+    const available = newsSignalSource === 'mongodb' && Boolean(latest);
+    return { ...source, state: available ? 'Operational' : newsSignalSource === 'loading' ? 'Checking' : 'No recent data', tone: available ? 'good' : 'warn', ago: latest ? `updated ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(new Date(latest.fetchedAt))} UTC` : 'waiting for sync' };
+  });
+  $('#source-list').innerHTML = sources.map((source,index) => `<div class="source-row"><span class="source-icon">${['N','A','E','O'][index]}</span><span class="source-copy"><b>${esc(source.name)}</b><small>${esc(source.provider)}</small></span><span class="source-state"><b class="${source.tone==='warn'?'warn':''}">${esc(source.state)}</b><small>${esc(source.ago)}</small></span></div>`).join('');
+  $('#source-health-count').textContent = `${sources.filter((source) => source.state === 'Operational').length} / ${sources.length} live`;
 }
 
 function render() { renderMetrics(); renderChart(); renderRegions(); renderEvents(); renderSources(); }
@@ -152,7 +185,7 @@ $('#export-button').addEventListener('click', () => {
   const csv = rows.map((row)=>row.map((cell)=>`"${String(cell).replaceAll('"','""')}"`).join(',')).join('\n');
   const link=document.createElement('a'); link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); link.download='arenascope-event-radar.csv'; link.click(); URL.revokeObjectURL(link.href); showToast('Event report downloaded as CSV.');
 });
-$('#all-events').addEventListener('click',loadCalendar);
+$('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); });
 $('#region-list').addEventListener('click',(event)=>{
   const chip=event.target.closest('[data-country-code]');
   if(chip) selectCountry(chip.dataset.countryCode);
@@ -182,4 +215,5 @@ $('#current-date').textContent = new Intl.DateTimeFormat('en-GB',{weekday:'long'
 
 render();
 loadCalendar();
+loadNewsSignals();
 fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); const badge=$('.live-state'); badge.innerHTML=`<i></i> ${data.source==='mongodb'?'MONGODB':'DEMO DATA'}`; } }).catch(()=>showToast('Showing cached demo data.'));

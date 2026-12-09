@@ -1,8 +1,8 @@
 # ArenaScope
 
-ArenaScope is an MVP dashboard for sports calendars and market attention intelligence. Calendar fixtures come from TheSportsDB; other demand and trend indicators remain illustrative sample data.
+ArenaScope is an MVP dashboard for sports calendars and market attention intelligence. Calendar fixtures come from TheSportsDB and event news coverage is aggregated from GDELT; other demand and trend indicators remain illustrative sample data.
 
-> **Demo:** The current dashboard uses illustrative sample data. Public signals do not expose private operator deposits, wagers, revenue, or individual user behavior. No displayed metric represents actual operator GGR or predicts an individual's actions.
+> **Scope:** Most dashboard indices use illustrative sample data. GDELT article counts are public media-coverage proxies; public sources do not expose private operator deposits, wagers, revenue, or individual user behavior.
 
 ## Run locally
 
@@ -21,7 +21,7 @@ Use the same variable names in the correct environment; do not commit real crede
 
 | Variable | Local `.env` | GitHub Actions | Render web service |
 | --- | --- | --- | --- |
-| `MONGODB_URI` | Required by the app and workers | Required repository **secret** for both sync workflows | Required service environment variable for the API |
+| `MONGODB_URI` | Required by the app and workers | Required repository **secret** for all sync workflows | Required service environment variable for the API |
 | `THESPORTSDB_LEAGUE_IDS` | Optional; defaults to `4328,4335,4331,4387` | Optional repository **variable** to override the workflow default | Not needed; Render does not run the calendar worker |
 | `PORT` | Optional; defaults to `3000` | Not needed | Assigned by Render automatically |
 
@@ -29,7 +29,7 @@ In GitHub, configure these under **Settings → Secrets and variables → Action
 
 ## Sports calendar
 
-The calendar worker calls TheSportsDB's V1 `eventsnextleague.php` schedule endpoint once for each configured league ID and stores normalized, deduplicated fixtures in MongoDB's `calendar_events` collection. The default sample covers football in England, Spain, and Germany plus basketball in the United States. The free endpoint returns only one upcoming event per league; use a larger list to widen league and GEO coverage, keeping that per-league limit in mind. [TheSportsDB schedule documentation](https://www.thesportsdb.com/docs/api)
+The calendar worker calls TheSportsDB's V1 `eventsnextleague.php` schedule endpoint once for each configured league ID and stores normalized, deduplicated fixtures in MongoDB's `calendar_events` collection. The default sample covers football in England, Spain, and Germany plus basketball in the United States. See [Known data-source limitations](#known-data-source-limitations) for the free endpoint's per-league event limit. [TheSportsDB schedule documentation](https://www.thesportsdb.com/docs/api)
 
 Run the sync locally with Python 3.12+:
 
@@ -54,18 +54,37 @@ python workers/sync_holidays.py
 
 The `Sync public holidays` GitHub Actions workflow runs weekly and can also be started manually. It uses the same `MONGODB_URI` repository secret as the sports calendar workflow. A fixture's weekend marker is computed from its local event date, so it remains available even if a holiday sync has not run yet.
 
+## News coverage
+
+The GDELT worker searches the two teams in each upcoming fixture against news outlets located in the fixture's GEO, then stores a compact 24-hour article-count snapshot in MongoDB's `news_signals` collection. It keeps daily snapshots for 90 days and calculates a previous-day delta; a volume z-score is available after seven historical daily snapshots. Queries are spaced to reduce upstream rate limiting, and the worker stores no article text.
+
+`GET /api/news-signals` returns recent aggregates and accepts optional `country`, `sport`, `from`, `to`, and `limit` filters. The event table shows the latest article count and day-over-day change per fixture. GDELT's `sourcecountry` means the GEO of the publishing outlet, not the location of the article's readers, so this is a media-attention signal rather than a direct measure of local audience behavior. [GDELT DOC 2.0 API](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/)
+
+The `Sync GDELT news signals` GitHub Actions workflow runs every six hours after the sports-calendar sync and can also be started manually. It uses the existing `MONGODB_URI` repository secret; no GDELT API key is required.
+
+## Known data-source limitations
+
+| Source | Limitation |
+| --- | --- |
+| TheSportsDB free schedule endpoint | `eventsnextleague.php` returns only the next upcoming event per league. Adding league IDs expands the number of leagues covered, but does not provide each league's full schedule. [API documentation](https://www.thesportsdb.com/docs/api) |
+| GDELT DOC 2.0 | Requests may be rate-limited; the worker spaces requests, retries throttling responses, and a sync can still finish with partial failures. The current signal counts matching articles from the last 24 hours. `sourcecountry` identifies the publisher's GEO, not the readers' location. [GDELT documentation](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) |
+| Nager.Date holiday overlay | GEOs are discovered from countries in the sports calendar. The API can return subdivision-specific holidays, but the dashboard currently overlays only country-wide holidays because fixtures are not mapped to states, counties, or provinces. |
+
+These are public attention and calendar signals; they do not represent operator wagers, deposits, or audience-level behavior.
+
 ## Deploy to Render
 
 1. Push this repository to GitHub or GitLab.
 2. In Render, choose **New → Blueprint** and connect the repository.
 3. Render reads `render.yaml`, installs dependencies, and starts the web service. Add the real `MONGODB_URI` in the Render environment settings; `.env` is local and is excluded from Git.
 
-The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, and `GET /api/events` for calendar fixtures. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint.
+The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, `GET /api/events` for calendar fixtures, and `GET /api/news-signals` for GDELT aggregates. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint.
 
 ## MVP interactions
 
 - Filter by region, sport, and time window.
 - Search fixtures and filter them by sport and league.
+- View GDELT news-coverage counts for upcoming fixtures.
 - Export the event radar to CSV.
 - View regional attention and public data-source status.
 - Explore a world map with countries marked for ongoing and upcoming competitions.
@@ -76,4 +95,4 @@ The market attention, news, odds, and regional interest indicators are illustrat
 
 - `backend/` — Node.js API server and Mongoose models.
 - `public/` — dashboard HTML, CSS, JavaScript, and favicon.
-- `workers/` — Python schedule ingestion worker.
+- `workers/` — Python sports calendar, public holiday, and GDELT news ingestion workers.

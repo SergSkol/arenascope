@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import DashboardSnapshot from './models/DashboardSnapshot.js';
 import CalendarEvent from './models/CalendarEvent.js';
 import PublicHoliday from './models/PublicHoliday.js';
+import NewsSignal from './models/NewsSignal.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const publicRoot = path.join(root, 'public');
@@ -241,6 +242,64 @@ async function getCalendarEvents(url, response) {
   }
 }
 
+async function getNewsSignals(url, response) {
+  const limitValue = url.searchParams.get('limit') || '100';
+  const limit = Number(limitValue);
+  if (!/^\d+$/.test(limitValue) || limit < 1 || limit > 100) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'limit must be an integer from 1 to 100' }));
+    return;
+  }
+
+  const country = url.searchParams.get('country')?.trim().toUpperCase();
+  if (country && !/^[A-Z]{2}$/.test(country)) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'country must be an ISO-2 code' }));
+    return;
+  }
+
+  const sport = url.searchParams.get('sport')?.trim();
+  if (sport && (sport.length > 40 || /[<>]/.test(sport))) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'sport must be 40 characters or fewer' }));
+    return;
+  }
+
+  const from = parseCalendarDate(url.searchParams.get('from'), 'from');
+  const to = parseCalendarDate(url.searchParams.get('to'), 'to');
+  if (from?.error || to?.error) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: from?.error || to?.error }));
+    return;
+  }
+
+  const now = new Date();
+  const defaultFrom = new Date(now.getTime() - 2 * 86_400_000);
+  const startAt = from || new Date(Date.UTC(defaultFrom.getUTCFullYear(), defaultFrom.getUTCMonth(), defaultFrom.getUTCDate()));
+  const endAt = to ? new Date(to.getTime() + 86_400_000) : now;
+  if (startAt >= endAt || endAt.getTime() - startAt.getTime() > 90 * 86_400_000) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'date range must be ordered and no longer than 90 days' }));
+    return;
+  }
+
+  if (mongoState !== 'connected') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ signals: [], source: 'unavailable', updatedAt: null }));
+    return;
+  }
+
+  try {
+    const filter = { signalDate: { $gte: startAt, $lt: endAt } };
+    if (country) filter.countryCode = country;
+    if (sport) filter.sport = new RegExp(`^${sport.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    const signals = await NewsSignal.find(filter)
+      .select({ _id: 0, source: 1, eventSourceId: 1, eventName: 1, sport: 1, league: 1, country: 1, countryCode: 1, sourceCountryCode: 1, homeTeam: 1, awayTeam: 1, eventStartAt: 1, signalDate: 1, windowStart: 1, windowEnd: 1, windowHours: 1, articleCount: 1, previousArticleCount: 1, articleDelta: 1, changePercent: 1, baselineMean: 1, baselineDays: 1, volumeZScore: 1, fetchedAt: 1 })
+      .sort({ signalDate: -1, fetchedAt: -1 })
+      .limit(limit)
+      .lean()
+      .maxTimeMS(2_000);
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ signals, source: 'mongodb', updatedAt: signals[0]?.fetchedAt || null }));
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'News signal query failed', error: safeMongoError(error) }));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ signals: [], source: 'stale', updatedAt: null }));
+  }
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
 
@@ -262,6 +321,11 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/api/events') {
     await getCalendarEvents(url, response);
+    return;
+  }
+
+  if (url.pathname === '/api/news-signals') {
+    await getNewsSignals(url, response);
     return;
   }
 
