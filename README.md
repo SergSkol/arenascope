@@ -56,7 +56,7 @@ The `Sync public holidays` GitHub Actions workflow runs weekly and can also be s
 
 ## News coverage
 
-The GDELT worker searches the two teams in each upcoming fixture against news outlets located in the fixture's GEO, then stores a compact 24-hour article-count snapshot in MongoDB's `news_signals` collection. It keeps daily snapshots for 90 days and calculates a previous-day delta; a volume z-score is available after seven historical daily snapshots. Queries are spaced to reduce upstream rate limiting, and the worker stores no article text.
+The GDELT worker searches the two teams in an upcoming fixture against news outlets located in that fixture's GEO, then stores a compact 24-hour article-count snapshot in MongoDB's `news_signals` collection. To reduce upstream throttling, each run samples one due fixture and the six-hour workflow rotates through the queue; with the default four leagues, each fixture is normally refreshed once a day. It keeps daily snapshots for 90 days and calculates a previous-day delta; a volume z-score is available after seven historical daily snapshots. The worker stores no article text.
 
 `GET /api/news-signals` returns recent aggregates and accepts optional `country`, `sport`, `from`, `to`, and `limit` filters. The event table shows the latest article count and day-over-day change per fixture. GDELT's `sourcecountry` means the GEO of the publishing outlet, not the location of the article's readers, so this is a media-attention signal rather than a direct measure of local audience behavior. [GDELT DOC 2.0 API](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/)
 
@@ -67,7 +67,7 @@ The `Sync GDELT news signals` GitHub Actions workflow runs every six hours after
 | Source | Limitation |
 | --- | --- |
 | TheSportsDB free schedule endpoint | `eventsnextleague.php` returns only the next upcoming event per league. Adding league IDs expands the number of leagues covered, but does not provide each league's full schedule. [API documentation](https://www.thesportsdb.com/docs/api) |
-| GDELT DOC 2.0 | Requests may be rate-limited; the worker spaces requests, retries throttling responses, and a sync can still finish with partial failures. The current signal counts matching articles from the last 24 hours. `sourcecountry` identifies the publisher's GEO, not the readers' location. [GDELT documentation](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) |
+| GDELT DOC 2.0 | Requests may be rate-limited; the worker samples one fixture per run, uses exponential backoff, and a sync can still fail if throttling continues. The current signal counts matching articles from the last 24 hours. `sourcecountry` identifies the publisher's GEO, not the readers' location. [GDELT documentation](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) |
 | Nager.Date holiday overlay | GEOs are discovered from countries in the sports calendar. The API can return subdivision-specific holidays, but the dashboard currently overlays only country-wide holidays because fixtures are not mapped to states, counties, or provinces. |
 
 These are public attention and calendar signals; they do not represent operator wagers, deposits, or audience-level behavior.
@@ -87,7 +87,7 @@ The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for
 - View GDELT news-coverage counts for upcoming fixtures.
 - Export the event radar to CSV.
 - View regional attention and public data-source status.
-- Explore a world map with countries marked for ongoing and upcoming competitions.
+- Explore a world map of country-level GEOs marked for ongoing and upcoming competitions.
 
 The market attention, news, odds, and regional interest indicators are illustrative mock data. They do not represent operator deposits, wagers, revenue, or individual behavior.
 

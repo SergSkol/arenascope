@@ -69,7 +69,7 @@ function renderChart() {
 function renderRegions() {
   const selected = $('#region-list').dataset.selected;
   const regions = calendarEvents === null ? snapshot.regions : [...new Map(calendarEvents.filter((event) => event.countryCode).map((event) => [event.countryCode, { code:event.countryCode, name:event.country || event.countryCode, status:event.status === 'live' ? 'live' : 'upcoming' }])).values()];
-  $('#region-list').innerHTML = regions.length ? regions.map((region) => `<button class="country-chip ${region.status === 'upcoming' ? 'upcoming' : ''} ${selected === region.code ? 'selected' : ''}" data-country-code="${esc(region.code)}" type="button"><i></i>${esc(region.name)}<span>${region.status === 'upcoming' ? 'Upcoming' : 'Live'}</span></button>`).join('') : '<span class="map-empty">No countries in the current fixture feed.</span>';
+  $('#region-list').innerHTML = regions.length ? regions.map((region) => `<button class="country-chip ${region.status === 'upcoming' ? 'upcoming' : ''} ${selected === region.code ? 'selected' : ''}" data-country-code="${esc(region.code)}" type="button"><i></i>${esc(region.name)}<span>${region.status === 'upcoming' ? 'Upcoming' : 'Live'}</span></button>`).join('') : '<span class="map-empty">No GEOs in the current fixture feed.</span>';
   $('#map-country-count').textContent = regions.length;
   document.querySelectorAll('.map-country').forEach((country) => {
     const region = regions.find((item) => item.code === country.dataset.code);
@@ -207,7 +207,7 @@ function selectCountry(code) {
   renderRegions();
   showToast(calendarEvents === null ? `${name}: ${country.status === 'upcoming' ? 'upcoming' : 'live'} competitions · attention ${country.value}/100.` : `${name}: ${fixtures.length} upcoming fixture${fixtures.length === 1 ? '' : 's'} in the calendar.`);
 }
-$('#region-view').addEventListener('click',()=>showToast('Select a highlighted country to inspect its competition status.'));
+$('#region-view').addEventListener('click',()=>showToast('Select a highlighted GEO to inspect its competition status.'));
 document.querySelectorAll('.nav-item').forEach((item)=>item.addEventListener('click',()=>{
   document.querySelectorAll('.nav-item').forEach((nav)=>nav.classList.remove('active')); item.classList.add('active');
 }));
