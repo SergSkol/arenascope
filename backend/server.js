@@ -7,6 +7,7 @@ import DashboardSnapshot from './models/DashboardSnapshot.js';
 import CalendarEvent from './models/CalendarEvent.js';
 import PublicHoliday from './models/PublicHoliday.js';
 import NewsSignal from './models/NewsSignal.js';
+import OddsSnapshot from './models/OddsSnapshot.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const publicRoot = path.join(root, 'public');
@@ -300,6 +301,70 @@ async function getNewsSignals(url, response) {
   }
 }
 
+async function getOddsMovements(url, response) {
+  const limitValue = url.searchParams.get('limit') || '100';
+  const limit = Number(limitValue);
+  if (!/^\d+$/.test(limitValue) || limit < 1 || limit > 100) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'limit must be an integer from 1 to 100' }));
+    return;
+  }
+  const country = url.searchParams.get('country')?.trim().toUpperCase();
+  if (country && !/^[A-Z]{2}$/.test(country)) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'country must be an ISO-2 code' }));
+    return;
+  }
+  const sport = url.searchParams.get('sport')?.trim();
+  if (sport && (sport.length > 40 || /[<>]/.test(sport))) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'sport must be 40 characters or fewer' }));
+    return;
+  }
+  if (mongoState !== 'connected') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ movements: [], source: 'unavailable', updatedAt: null }));
+    return;
+  }
+  try {
+    const filter = { snapshotAt: { $gte: new Date(Date.now() - 3 * 86_400_000) } };
+    if (country) filter.countryCode = country;
+    if (sport) filter.sport = new RegExp(`^${sport.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    const records = await OddsSnapshot.find(filter)
+      .select({ _id: 0, calendarEventSourceId: 1, oddsEventId: 1, eventName: 1, homeTeam: 1, awayTeam: 1, sport: 1, league: 1, countryCode: 1, bookmakerTitle: 1, outcomeName: 1, price: 1, previousPrice: 1, changePercent: 1, snapshotAt: 1, eventStartAt: 1 })
+      .sort({ snapshotAt: -1 })
+      .limit(3000).lean().maxTimeMS(2_000);
+    const byEvent = new Map();
+    for (const record of records) {
+      const eventId = record.calendarEventSourceId;
+      if (!eventId) continue;
+      if (!byEvent.has(eventId)) byEvent.set(eventId, { calendarEventSourceId: eventId, oddsEventId: record.oddsEventId, eventName: record.eventName, homeTeam: record.homeTeam, awayTeam: record.awayTeam, sport: record.sport, league: record.league, countryCode: record.countryCode, eventStartAt: record.eventStartAt, snapshotAt: record.snapshotAt, outcomes: new Map(), bookmakers: new Set() });
+      const event = byEvent.get(eventId);
+      event.bookmakers.add(record.bookmakerTitle);
+      if (record.snapshotAt > event.snapshotAt) event.snapshotAt = record.snapshotAt;
+      if (!event.outcomes.has(record.outcomeName)) event.outcomes.set(record.outcomeName, { outcomeName: record.outcomeName, latestPrice: record.price, changes: [], prices: [], books: new Set() });
+      const outcome = event.outcomes.get(record.outcomeName);
+      const bookKey = `${record.outcomeName}:${record.bookmakerTitle}`;
+      if (!outcome.books.has(bookKey)) {
+        outcome.books.add(bookKey);
+        outcome.prices.push(record.price);
+        if (Number.isFinite(record.changePercent)) outcome.changes.push(record.changePercent);
+      }
+    }
+    const movements = [...byEvent.values()].map((event) => {
+      const outcomes = [...event.outcomes.values()].map((outcome) => {
+        const sorted = outcome.changes.sort((a, b) => a - b);
+        const middle = Math.floor(sorted.length / 2);
+        const medianChangePercent = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : null;
+        const sortedPrices = outcome.prices.sort((a, b) => a - b);
+        return { outcome: outcome.outcomeName, medianPrice: sortedPrices.length ? sortedPrices[Math.floor(sortedPrices.length / 2)] : null, medianChangePercent, bookmakerCount: outcome.prices.length };
+      });
+      const moving = outcomes.filter((outcome) => outcome.medianChangePercent !== null).sort((a, b) => Math.abs(b.medianChangePercent) - Math.abs(a.medianChangePercent))[0] || null;
+      return { ...event, outcomes, strongestMove: moving, bookmakerCount: event.bookmakers.size };
+    }).sort((a, b) => new Date(a.eventStartAt) - new Date(b.eventStartAt)).slice(0, limit).map(({ outcomes, bookmakers, ...event }) => ({ ...event, outcomes }));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ movements, source: 'mongodb', updatedAt: records[0]?.snapshotAt || null }));
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'Odds movement query failed', error: safeMongoError(error) }));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ movements: [], source: 'stale', updatedAt: null }));
+  }
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
 
@@ -326,6 +391,11 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/api/news-signals') {
     await getNewsSignals(url, response);
+    return;
+  }
+
+  if (url.pathname === '/api/odds-movements') {
+    await getOddsMovements(url, response);
     return;
   }
 

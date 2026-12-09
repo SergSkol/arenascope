@@ -1,6 +1,6 @@
 # ArenaScope
 
-ArenaScope is an MVP dashboard for sports calendars and market attention intelligence. Calendar fixtures come from TheSportsDB and event news coverage is aggregated from GDELT; other demand and trend indicators remain illustrative sample data.
+ArenaScope is an MVP dashboard for sports calendars and market attention intelligence. Calendar fixtures come from TheSportsDB, event news coverage is aggregated from GDELT, and bookmaker odds movement is collected from The Odds API; other demand and trend indicators remain illustrative sample data.
 
 > **Scope:** Most dashboard indices use illustrative sample data. GDELT article counts are public media-coverage proxies; public sources do not expose private operator deposits, wagers, revenue, or individual user behavior.
 
@@ -22,10 +22,13 @@ Use the same variable names in the correct environment; do not commit real crede
 | Variable | Local `.env` | GitHub Actions | Render web service |
 | --- | --- | --- | --- |
 | `MONGODB_URI` | Required by the app and workers | Required repository **secret** for all sync workflows | Required service environment variable for the API |
+| `THE_ODDS_API_KEY` | Required to run the odds worker | Required repository **secret** for the odds workflow | Not needed; odds are read from MongoDB |
 | `THESPORTSDB_LEAGUE_IDS` | Optional; defaults to `4328,4335,4331,4387` | Optional repository **variable** to override the workflow default | Not needed; Render does not run the calendar worker |
 | `PORT` | Optional; defaults to `3000` | Not needed | Assigned by Render automatically |
 
 In GitHub, configure these under **Settings → Secrets and variables → Actions**. Use **Secrets** for `MONGODB_URI` and **Variables** for `THESPORTSDB_LEAGUE_IDS`. If that GitHub variable already exists, it overrides the workflow's default league list. The holiday workflow uses the same MongoDB secret and derives holiday GEOs from the countries in the stored fixtures, so it needs no separate country variable.
+
+Create an API key at [The Odds API](https://the-odds-api.com/) and add it in GitHub as a repository **secret** named `THE_ODDS_API_KEY`; do not commit the key. For local worker runs, put it in `.env`.
 
 ## Sports calendar
 
@@ -62,12 +65,27 @@ The GDELT worker searches the two teams in an upcoming fixture against news outl
 
 The `Sync GDELT news signals` GitHub Actions workflow runs every six hours after the sports-calendar sync and can also be started manually. It uses the existing `MONGODB_URI` repository secret; no GDELT API key is required.
 
+## Odds movement
+
+The odds worker fetches head-to-head (`h2h`) decimal odds for supported leagues and regional markets (UK for the Premier League, EU for La Liga and Bundesliga, US for NBA). It matches provider events to the sports calendar, then stores compact per-bookmaker and per-outcome snapshots in MongoDB's `odds_snapshots` collection. The dashboard reports the median change for the outcome with the largest movement across available bookmakers. A positive change means longer decimal odds; a negative change means shorter odds.
+
+Run the worker locally after adding `THE_ODDS_API_KEY` and `MONGODB_URI` to `.env`:
+
+```bash
+python workers/sync_odds.py
+```
+
+The `Sync odds movement` GitHub Actions workflow runs twice daily (at 05:45 and 17:45 UTC) and can also be started manually. The first snapshot is a baseline; a movement is available after the next snapshot. The workflow currently requests one market for each of four configured league/region combinations, approximately 240 request credits per 30-day month at this schedule. The provider currently lists 500 free credits per month; manual runs, extra regions/markets, or retries may increase usage. Check [current plans](https://the-odds-api.com/) and [API v4 documentation](https://the-odds-api.com/liveapi/guides/v4/) before changing the frequency. The app builds movement from snapshots collected by this project; provider historical odds are not used.
+
+`GET /api/odds-movements` returns recent per-fixture movement summaries and accepts optional `country`, `sport`, and `limit` filters.
+
 ## Known data-source limitations
 
 | Source | Limitation |
 | --- | --- |
 | TheSportsDB free schedule endpoint | `eventsnextleague.php` returns only the next upcoming event per league. Adding league IDs expands the number of leagues covered, but does not provide each league's full schedule. [API documentation](https://www.thesportsdb.com/docs/api) |
 | GDELT DOC 2.0 | Requests may be rate-limited; the worker samples one fixture per run, uses exponential backoff, and a sync can still fail if throttling continues. The current signal counts matching articles from the last 24 hours. `sourcecountry` identifies the publisher's GEO, not the readers' location. [GDELT documentation](https://blog.gdeltproject.org/gdelt-doc-2-0-api-debuts/) |
+| The Odds API free tier | Odds are current snapshots, not historical line data. The first run only establishes a baseline; movement appears after a later successful snapshot. Actual credit use varies with configured leagues and provider availability. [API v4 documentation](https://the-odds-api.com/liveapi/guides/v4/) |
 | Nager.Date holiday overlay | GEOs are discovered from countries in the sports calendar. The API can return subdivision-specific holidays, but the dashboard currently overlays only country-wide holidays because fixtures are not mapped to states, counties, or provinces. |
 
 These are public attention and calendar signals; they do not represent operator wagers, deposits, or audience-level behavior.
@@ -78,21 +96,21 @@ These are public attention and calendar signals; they do not represent operator 
 2. In Render, choose **New → Blueprint** and connect the repository.
 3. Render reads `render.yaml`, installs dependencies, and starts the web service. Add the real `MONGODB_URI` in the Render environment settings; `.env` is local and is excluded from Git.
 
-The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, `GET /api/events` for calendar fixtures, and `GET /api/news-signals` for GDELT aggregates. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint.
+The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, `GET /api/events` for calendar fixtures, `GET /api/news-signals` for GDELT aggregates, and `GET /api/odds-movements` for odds snapshots. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint. Keep `THE_ODDS_API_KEY` in GitHub Actions only; the Render API reads stored snapshots from MongoDB and does not call The Odds API.
 
 ## MVP interactions
 
 - Filter by region, sport, and time window.
 - Search fixtures and filter them by sport and league.
-- View GDELT news-coverage counts for upcoming fixtures.
+- View GDELT news-coverage counts and bookmaker odds movement for upcoming fixtures.
 - Export the event radar to CSV.
 - View regional attention and public data-source status.
 - Explore a world map of country-level GEOs marked for ongoing and upcoming competitions.
 
-The market attention, news, odds, and regional interest indicators are illustrative mock data. They do not represent operator deposits, wagers, revenue, or individual behavior.
+The market attention, news, and regional interest indicators remain illustrative mock data. Odds movement is aggregated from bookmaker prices and does not represent operator deposits, wagers, revenue, or individual behavior.
 
 ## Project layout
 
 - `backend/` — Node.js API server and Mongoose models.
 - `public/` — dashboard HTML, CSS, JavaScript, and favicon.
-- `workers/` — Python sports calendar, public holiday, and GDELT news ingestion workers.
+- `workers/` — Python sports calendar, public holiday, GDELT news, and odds ingestion workers.
