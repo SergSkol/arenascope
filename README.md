@@ -42,7 +42,7 @@ Use the same variable names in the correct environment; do not commit real crede
 | --- | --- | --- | --- |
 | `MONGODB_URI` | Required by the app and workers | Required repository **secret** for all sync workflows | Required service environment variable for the API |
 | `THE_ODDS_API_KEY` | Required to run the odds worker | Required repository **secret** for the odds workflow | Not needed; odds are read from MongoDB |
-| `THESPORTSDB_LEAGUE_IDS` | Optional; defaults to `4328,4335,4331,4387` | Optional repository **variable** to override the workflow default | Not needed; Render does not run the calendar worker |
+| `THESPORTSDB_LEAGUE_IDS` | Optional; defaults to `4328,4335,4331,4387` | Repository **variable** or **secret** may override the workflow default | Not needed; Render does not run the calendar worker |
 | `PORT` | Optional; defaults to `3000` | Not needed | Assigned by Render automatically |
 | `MAILJET_API_KEY` / `MAILJET_SECRET_KEY` | Required for account verification emails | Not needed | Required for sign-up verification emails |
 | `MAILJET_FROM_EMAIL` / `MAILJET_FROM_NAME` | Required by Mailjet account verification emails | Not needed | Required sender settings |

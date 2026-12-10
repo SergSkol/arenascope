@@ -139,6 +139,7 @@ def main() -> int:
     if not league_ids:
         log("error", "THESPORTSDB_LEAGUE_IDS must contain at least one league ID")
         return 2
+    log("info", "Configured league sync", league_count=len(league_ids), league_ids=league_ids)
 
     fetched_at = datetime.now(timezone.utc)
     records: list[dict] = []
