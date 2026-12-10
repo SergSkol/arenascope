@@ -13,7 +13,7 @@ const fallbackSnapshot = {
     { sport:'Ice hockey',competition:'NHL · Regular season',event:'Rangers vs. Bruins',region:'North America',time:'23:00',attention:53,change:'+3.2%',status:'UPCOMING',flag:'🏒' }
   ],
   regions:[{name:'United Kingdom',code:'GB',value:86,change:'+14.2%',status:'live'},{name:'United States',code:'US',value:78,change:'+11.8%',status:'live'},{name:'Germany',code:'DE',value:71,change:'+9.4%',status:'live'},{name:'Spain',code:'ES',value:65,change:'+7.1%',status:'upcoming'},{name:'Brazil',code:'BR',value:58,change:'+4.6%',status:'upcoming'}],
-  sources:[{name:'News coverage',provider:'GDELT',state:'Operational',tone:'good',ago:'2 min ago'},{name:'Audience interest',provider:'Wikipedia',state:'Operational',tone:'good',ago:'18 min ago'},{name:'Event schedule',provider:'Sports data',state:'Delayed',tone:'warn',ago:'42 min ago'},{name:'Odds movement',provider:'Open odds',state:'Operational',tone:'good',ago:'5 min ago'}]
+  sources:[{name:'News coverage',provider:'GDELT',state:'Checking',tone:'warn',ago:'checking live data'},{name:'Audience interest',provider:'Wikipedia',state:'Checking',tone:'warn',ago:'checking live data'},{name:'Event schedule',provider:'Sports data',state:'Checking',tone:'warn',ago:'checking live data'},{name:'Odds movement',provider:'Open odds',state:'Checking',tone:'warn',ago:'checking live data'}]
 };
 
 let snapshot = fallbackSnapshot;
@@ -28,12 +28,36 @@ let hypeIndexSource = 'loading';
 let hypeHistory = [];
 let hypeHistorySource = 'loading';
 let activeTab = 'All fixtures';
+let eventPage = 1;
+let eventPageSize = 5;
+let showAllEvents = false;
 let toastTimer;
 let currentUser = null;
 let authView = 'menu';
 let dashboardUpdatedAt = null;
+let calendarUpdatedAt = null;
+let newsUpdatedAt = null;
+let oddsUpdatedAt = null;
+let wikipediaUpdatedAt = null;
+let currentMetricCards = [];
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+
+function getTimeWindowDays(period) {
+  if (period === '24h') return 1;
+  if (period === '7d') return 7;
+  if (period === '30d') return 30;
+  return 1;
+}
+
+function applyTimeWindow(events, period) {
+  const now = Date.now();
+  const windowStart = now - getTimeWindowDays(period) * 86_400_000;
+  return events.filter((event) => {
+    const start = new Date(event.startAt).getTime();
+    return Number.isFinite(start) && start >= windowStart && start <= now + getTimeWindowDays(period) * 86_400_000;
+  });
+}
 
 function renderSparkline(values, color) {
   const width = 66, height = 25, max = Math.max(...values), min = Math.min(...values);
@@ -44,24 +68,128 @@ function renderSparkline(values, color) {
 function renderMetrics() {
   const region = $('#region-filter').value;
   const sport = $('#sport-filter').value;
+  const league = $('#league-filter').value;
+  const query = $('#event-search').value.trim().toLowerCase();
   const period = $('#period-filter').value;
-  const regionFactor = region === 'Global' ? 1 : ({GB:.88,DE:.94,ES:.92,US:.91}[region] || .86);
-  const sportFactor = sport === 'All sports' ? 1 : ({Football:1.04,Basketball:.96,Tennis:.91,'Ice hockey':.84}[sport] || 1);
-  const periodFactor = period === '24h' ? 1 : period === '7d' ? .93 : .88;
-  const factor = regionFactor * sportFactor * periodFactor;
-  $('#metrics').innerHTML = snapshot.metrics.map((metric, index) => {
-    const calendarMetric = metric.unit === 'events' && calendarEvents !== null;
-    const label = calendarMetric ? 'Upcoming fixtures' : metric.label;
-    const filteredCalendarEvents = calendarMetric
-      ? calendarEvents.filter((event) => region === 'Global' || event.countryCode === region)
-      : calendarEvents;
-    const value = metric.unit === 'events' ? (calendarMetric ? filteredCalendarEvents.length : Math.max(1, Math.round(metric.value * (regionFactor * sportFactor)))) : (metric.value * factor).toFixed(1);
-    const isDown = metric.change < 0;
-    const caption = calendarMetric ? 'TheSportsDB schedule' : ['vs. 7-day baseline','news volume · 24h','market movement · 24h','across tracked sports'][index];
-    const sparkColor = isDown ? '#cf4545' : index === 1 ? '#e58a42' : '#377db6';
-    const change = calendarMetric ? `<span class="metric-change ${calendarSource==='mongodb'?'':'down'}">${calendarSource==='mongodb'?'SYNCED':'OFFLINE'}</span>` : `<span class="metric-change ${isDown?'down':''}">${isDown?'↘':'↗'} ${Math.abs(metric.change).toFixed(1)}%</span>`;
-    const spark = calendarMetric ? '' : renderSparkline(metric.series, sparkColor);
-    return `<article class="metric-card"><div class="metric-top"><span class="metric-label">${esc(label)}</span><span class="metric-info" title="Aggregated public signal index">i</span></div><div class="metric-bottom"><span class="metric-value">${value}<small>${metric.unit === 'index' ? '/ 100' : ''}</small></span>${change}</div><div class="metric-caption"><span>${caption}</span>${spark}</div></article>`;
+  let filteredEvents = calendarEvents ? [...calendarEvents] : [];
+  if (region !== 'Global') filteredEvents = filteredEvents.filter((event) => event.countryCode === region);
+  if (sport !== 'All sports') filteredEvents = filteredEvents.filter((event) => event.sport === sport || (sport === 'Football' && event.sport === 'Soccer'));
+  if (league) filteredEvents = filteredEvents.filter((event) => event.league === league);
+  filteredEvents = applyTimeWindow(filteredEvents, period);
+  if (activeTab === 'Next 7 days') filteredEvents = filteredEvents.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
+  if (query) filteredEvents = filteredEvents.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
+  const eventIds = new Set(filteredEvents.map((event) => event.sourceEventId));
+
+  const hypeValues = (hypeScores || [])
+    .filter((item) => eventIds.has(item.sourceEventId) && Number.isFinite(item.score))
+    .map((item) => item.score);
+  const marketValue = hypeValues.length ? hypeValues.reduce((sum, value) => sum + value, 0) / hypeValues.length : null;
+  const marketHistory = (hypeHistory || []).map((point) => point.score);
+  const marketChange = marketHistory.length > 1 ? marketHistory.at(-1) - marketHistory.at(-2) : null;
+
+  const visibleNews = (newsSignals || []).filter((signal) => eventIds.has(signal.eventSourceId));
+  const articleCounts = visibleNews.map((signal) => signal.articleCount).filter(Number.isFinite);
+  const newsValue = articleCounts.length ? articleCounts.reduce((sum, value) => sum + value, 0) / articleCounts.length : null;
+  const newsChanges = visibleNews.map((signal) => signal.changePercent).filter(Number.isFinite);
+  const newsChange = newsChanges.length ? newsChanges.reduce((sum, value) => sum + value, 0) / newsChanges.length : null;
+  const newsByDate = new Map();
+  for (const signal of visibleNews) {
+    if (!Number.isFinite(signal.articleCount)) continue;
+    const date = signal.signalDate ? new Date(signal.signalDate).toISOString().slice(0, 10) : null;
+    if (!date) continue;
+    if (!newsByDate.has(date)) newsByDate.set(date, []);
+    newsByDate.get(date).push(signal.articleCount);
+  }
+  const newsHistory = [...newsByDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, values]) => values.reduce((sum, value) => sum + value, 0) / values.length);
+
+  const visibleOdds = (oddsMovements || []).filter((movement) => eventIds.has(movement.calendarEventSourceId));
+  const oddsMoves = visibleOdds.map((movement) => movement.strongestMove?.medianChangePercent).filter(Number.isFinite);
+  const oddsValue = oddsMoves.length ? oddsMoves.reduce((sum, value) => sum + Math.abs(value), 0) / oddsMoves.length : null;
+  const oddsChange = oddsMoves.length ? oddsMoves.reduce((sum, value) => sum + value, 0) / oddsMoves.length : null;
+
+  const metricCards = [
+    {
+      label: 'Market attention',
+      value: marketValue,
+      suffix: '/ 100',
+      change: marketChange,
+      changeUnit: 'pts',
+      caption: hypeValues.length ? `average hype · ${hypeValues.length}/${filteredEvents.length} fixtures` : 'No hype data',
+      spark: marketHistory.length > 1 ? renderSparkline(marketHistory, '#377db6') : '',
+      sparkColor: '#377db6',
+      help: {
+        source: 'Hype index API (/api/hype-index)',
+        formula: 'Arithmetic mean of available per-fixture hype scores: sum(hype scores) / number of fixtures with a score.',
+        detail: 'Each hype score is an unweighted mean of available news, Wikipedia and odds components. A fixture without a usable component is excluded.',
+        current: `${hypeValues.length}/${filteredEvents.length} fixtures provide a hype score`
+      }
+    },
+    {
+      label: 'News momentum',
+      value: newsValue,
+      suffix: ' articles',
+      change: newsChange,
+      changeUnit: '%',
+      caption: newsValue === null ? 'No GDELT snapshots' : `24h volume · ${visibleNews.length} snapshots`,
+      spark: newsHistory.length > 1 ? renderSparkline(newsHistory, '#e58a42') : '',
+      sparkColor: '#e58a42',
+      help: {
+        source: 'GDELT 24-hour news signals (/api/news-signals)',
+        formula: 'Arithmetic mean of the latest articleCount for visible fixtures: sum(articleCount) / number of fixtures with a GDELT snapshot.',
+        detail: 'The change shown in the card is the arithmetic mean of available day-over-day changePercent values. GDELT is publisher-GEO media coverage, not reader behavior.',
+        current: `${visibleNews.length} snapshots are available`
+      }
+    },
+    {
+      label: 'Odds volatility',
+      value: oddsValue,
+      suffix: '%',
+      change: oddsChange,
+      changeUnit: '%',
+      caption: oddsValue === null ? 'No odds movement' : `median move · ${oddsMoves.length} fixtures`,
+      spark: '',
+      sparkColor: '#377db6',
+      help: {
+        source: 'Odds snapshots (/api/odds-movements)',
+        formula: 'Absolute median bookmaker odds movement for each visible fixture, then arithmetic mean across fixtures: sum(abs(strongest median move)) / fixture count.',
+        detail: 'The strongest-moving head-to-head outcome is selected per fixture. Positive or negative direction is shown separately in the change value.',
+        current: `${oddsMoves.length}/${filteredEvents.length} fixtures provide odds movement`
+      }
+    },
+    {
+      label: 'Upcoming fixtures',
+      value: filteredEvents.length,
+      suffix: '',
+      change: null,
+      caption: calendarSource === 'mongodb' ? 'TheSportsDB schedule' : 'Schedule unavailable',
+      status: calendarSource === 'mongodb' ? 'SYNCED' : 'OFFLINE',
+      spark: '',
+      help: {
+        source: 'TheSportsDB calendar cache (/api/events)',
+        formula: 'Count of visible upcoming fixture records after applying GEO, sport, league, date tab and search filters.',
+        detail: 'The SYNCED/ OFFLINE badge reflects the calendar API source status, not a live status of each fixture.',
+        current: `${filteredEvents.length} fixtures match the active filters`
+      }
+    }
+  ];
+
+  currentMetricCards = metricCards;
+  $('#metrics').innerHTML = metricCards.map((metric, index) => {
+    const valueText = metric.value === null
+      ? '—'
+      : (typeof metric.value === 'number'
+        ? (metric.suffix ? metric.value.toFixed(metric.suffix === '/ 100' ? 1 : 1) : String(Math.round(metric.value)))
+        : esc(metric.value));
+    let changeHtml = '';
+    if (metric.status) {
+      changeHtml = `<span class="metric-change ${metric.status === 'SYNCED' ? '' : 'down'}">${metric.status}</span>`;
+    } else if (Number.isFinite(metric.change)) {
+      const down = metric.change < 0;
+      changeHtml = `<span class="metric-change ${down ? 'down' : ''}">${down ? '↘' : '↗'} ${Math.abs(metric.change).toFixed(1)}${esc(metric.changeUnit || '')}</span>`;
+    } else {
+      changeHtml = '<span class="metric-change down">N/A</span>';
+    }
+    return `<article class="metric-card"><div class="metric-top"><span class="metric-label">${esc(metric.label)}</span><button class="metric-info" type="button" data-metric-help="${index}" aria-label="Explain ${esc(metric.label)}" title="Explain ${esc(metric.label)}">i</button></div><div class="metric-bottom"><span class="metric-value">${valueText}<small>${esc(metric.suffix)}</small></span>${changeHtml}</div><div class="metric-caption"><span>${esc(metric.caption)}</span>${metric.spark}</div></article>`;
   }).join('');
 }
 
@@ -100,21 +228,98 @@ function renderChart() {
 function renderRegions() {
   const selected = $('#region-list').dataset.selected;
   const regionFilter = $('#region-filter').value;
-  const regions = calendarEvents === null ? snapshot.regions : [...new Map(calendarEvents.filter((event) => event.countryCode && (regionFilter === 'Global' || event.countryCode === regionFilter)).map((event) => [event.countryCode, { code:event.countryCode, name:event.country || event.countryCode, status:event.status === 'live' ? 'live' : 'upcoming' }])).values()];
-  $('#region-list').innerHTML = regions.length ? regions.map((region) => `<button class="country-chip ${region.status === 'upcoming' ? 'upcoming' : ''} ${selected === region.code ? 'selected' : ''}" data-country-code="${esc(region.code)}" type="button"><i></i>${esc(region.name)}<span>${region.status === 'upcoming' ? 'Upcoming' : 'Live'}</span></button>`).join('') : '<span class="map-empty">No GEOs in the current fixture feed.</span>';
+  const regions = calendarEvents === null ? [] : [...new Map(calendarEvents.filter((event) => event.countryCode && (regionFilter === 'Global' || event.countryCode === regionFilter)).map((event) => [event.countryCode, { code:event.countryCode, name:event.country || event.countryCode, status:event.status === 'live' ? 'live' : 'upcoming' }])).values()];
+  const allGeoButton = regionFilter !== 'Global'
+    ? '<button class="country-chip all-geos-chip" data-country-code="Global" type="button"><i></i>All GEOs<span>Reset</span></button>'
+    : '';
+  $('#region-list').innerHTML = allGeoButton + (regions.length ? regions.map((region) => `<button class="country-chip ${region.status === 'upcoming' ? 'upcoming' : ''} ${selected === region.code ? 'selected' : ''}" data-country-code="${esc(region.code)}" type="button"><i></i>${esc(region.name)}<span>${region.status === 'upcoming' ? 'Upcoming' : 'Live'}</span></button>`).join('') : '<span class="map-empty">No GEOs in the current fixture feed.</span>');
   $('#map-country-count').textContent = regions.length;
-  document.querySelectorAll('.map-country').forEach((country) => {
-    const region = regions.find((item) => item.code === country.dataset.code);
-    country.style.display = calendarEvents !== null && !region ? 'none' : '';
-    if (region) country.classList.toggle('upcoming', region.status !== 'live');
-    country.classList.toggle('selected', country.dataset.code === selected);
-  });
+  void renderDynamicMapCountries(regions, selected);
+}
+
+let worldCountriesPromise = null;
+
+function getWorldCountries() {
+  if (!worldCountriesPromise) {
+    worldCountriesPromise = fetch('/world-countries.geojson')
+      .then((response) => {
+        if (!response.ok) throw new Error('World country data unavailable');
+        return response.json();
+      })
+      .catch(() => null);
+  }
+  return worldCountriesPromise;
+}
+
+function projectMapPoint(longitude, latitude) {
+  return {
+    x: (longitude + 180) / 360 * 720,
+    y: (90 - latitude) / 180 * 350
+  };
+}
+
+function countryMapPoint(feature) {
+  const properties = feature?.properties || {};
+  const labelLongitude = Number(properties.LABEL_X);
+  const labelLatitude = Number(properties.LABEL_Y);
+  if (Number.isFinite(labelLongitude) && Number.isFinite(labelLatitude) && Math.abs(labelLongitude) > 0.000001 && Math.abs(labelLatitude) > 0.000001) {
+    return projectMapPoint(labelLongitude, labelLatitude);
+  }
+  if (Array.isArray(feature?.bbox) && feature.bbox.length === 4) {
+    const [west, south, east, north] = feature.bbox;
+    return projectMapPoint((west + east) / 2, (south + north) / 2);
+  }
+  return null;
+}
+
+async function renderDynamicMapCountries(regions, selectedCode) {
+  const collection = await getWorldCountries();
+  const countriesGroup = $('#map-countries');
+  const labelsGroup = $('#map-labels');
+  if (!countriesGroup || !labelsGroup) return;
+  countriesGroup.replaceChildren();
+  labelsGroup.replaceChildren();
+  if (!collection?.features) return;
+
+  for (const region of regions) {
+    const code = String(region.code || '').toUpperCase();
+    const feature = collection.features.find((item) => {
+      const properties = item.properties || {};
+      return String(properties.ISO_A2_EH || properties.ISO_A2 || '').toUpperCase() === code;
+    });
+    if (!feature) continue;
+    const point = countryMapPoint(feature);
+    if (!point) continue;
+
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('class', `map-country ${region.status === 'live' ? 'live' : 'upcoming'}${selectedCode === code ? ' selected' : ''}`);
+    circle.setAttribute('data-code', code);
+    circle.setAttribute('tabindex', '0');
+    circle.setAttribute('role', 'button');
+    circle.setAttribute('aria-label', `${region.name} — ${region.status === 'live' ? 'ongoing' : 'upcoming'} competitions`);
+    circle.setAttribute('cx', point.x.toFixed(1));
+    circle.setAttribute('cy', point.y.toFixed(1));
+    circle.setAttribute('r', '6');
+
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    title.textContent = `${region.name} · ${region.status === 'live' ? 'ongoing' : 'upcoming'} competitions`;
+    circle.appendChild(title);
+    countriesGroup.appendChild(circle);
+
+    const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    label.setAttribute('x', point.x.toFixed(1));
+    label.setAttribute('y', (point.y - 9).toFixed(1));
+    label.setAttribute('text-anchor', 'middle');
+    label.textContent = code;
+    labelsGroup.appendChild(label);
+  }
 }
 
 
 function renderEvents() {
   const sport = $('#sport-filter').value;
   const region = $('#region-filter').value;
+  const period = $('#period-filter').value;
   const query = $('#event-search').value.trim().toLowerCase();
   const demoEvents = snapshot.events.map((event) => ({ eventName:event.event, sport:event.sport, league:event.competition, country:event.region, startAt:`${new Date().toISOString().slice(0,10)}T${event.time}:00Z`, status:event.status === 'LIVE' ? 'live' : 'scheduled' }));
   let events = calendarEvents ?? demoEvents;
@@ -122,15 +327,21 @@ function renderEvents() {
   if (sport !== 'All sports') events = events.filter((event) => event.sport === sport || (sport === 'Football' && event.sport === 'Soccer'));
   const league = $('#league-filter').value;
   if (league) events = events.filter((event) => event.league === league);
+  events = applyTimeWindow(events, period);
   if (activeTab === 'Next 7 days') events = events.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
   if (query) events = events.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
+  const totalEvents = events.length;
+  const totalPages = Math.max(1, Math.ceil(totalEvents / eventPageSize));
+  if (eventPage > totalPages) eventPage = totalPages;
+  if (showAllEvents) eventPage = 1;
+  const visibleEvents = showAllEvents ? events : events.slice((eventPage - 1) * eventPageSize, eventPage * eventPageSize);
   const newsByEvent = new Map();
   for (const signal of newsSignals || []) {
     if (!newsByEvent.has(signal.eventSourceId)) newsByEvent.set(signal.eventSourceId, signal);
   }
   const oddsByEvent = new Map((oddsMovements || []).map((movement) => [movement.calendarEventSourceId, movement]));
   const hypeByEvent = new Map((hypeScores || []).map((item) => [item.sourceEventId, item]));
-  const rows = events.map((event) => {
+  const rows = visibleEvents.map((event) => {
     const start = new Date(event.startAt);
     const startText = Number.isNaN(start.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(start);
     const status = (event.status || 'scheduled').toUpperCase();
@@ -150,10 +361,29 @@ function renderEvents() {
     const hypeCell = hype?.score === null || hype?.score === undefined
       ? `<span class="hype-waiting" title="${hypeIndexSource === 'mongodb' ? `${newsPart}; ${wikiPart}; ${oddsPart}` : 'Hype index unavailable'}">Waiting</span>`
       : `<span class="hype-score ${hype.status === 'partial' ? 'partial' : ''}" title="${esc(`Experimental public-signal proxy · ${newsPart} · ${wikiPart} · ${oddsPart} · ${hype.coverage.available}/${hype.coverage.total} signals available`)}">${hype.score}<small>${hype.coverage.available}/${hype.coverage.total}</small></span>`;
-    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><b>${esc(event.eventName || 'Fixture')}</b><span>${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</span></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td class="odds-cell">${oddsCell}</td><td class="hype-cell">${hypeCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
+    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><button class="event-name-button" type="button" data-league="${esc(event.league || '')}" title="Filter by ${esc(event.league || 'this league')}">${esc(event.eventName || 'Fixture')}</button><button class="event-league-button" type="button" data-league="${esc(event.league || '')}" title="Filter by ${esc(event.league || 'this league')}">${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</button></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td class="odds-cell">${oddsCell}</td><td class="hype-cell">${hypeCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
   });
   $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="10">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
-  $('#event-count').textContent = `${events.length} fixture${events.length === 1 ? '' : 's'} shown`;
+  if (showAllEvents) {
+    $('#event-count').textContent = `Showing all ${totalEvents} fixture${totalEvents === 1 ? '' : 's'}`;
+  } else {
+    const start = totalEvents ? (eventPage - 1) * eventPageSize + 1 : 0;
+    const end = Math.min(eventPage * eventPageSize, totalEvents);
+    $('#event-count').textContent = totalEvents ? `${start}-${end} of ${totalEvents} fixtures` : '0 fixtures';
+  }
+  let pagination = $('#event-pagination');
+  if (!pagination) {
+    pagination = document.createElement('div');
+    pagination.id = 'event-pagination';
+    pagination.className = 'event-pagination';
+    document.querySelector('.table-bottom')?.appendChild(pagination);
+  }
+  pagination.innerHTML = `
+    <button class="event-page-button" id="event-page-prev" type="button" aria-label="Previous page" ${showAllEvents || eventPage <= 1 ? 'disabled' : ''}>‹</button>
+    <span class="event-page-range">${showAllEvents ? `All ${totalEvents}` : `${totalEvents ? (eventPage - 1) * eventPageSize + 1 : 0}-${Math.min(eventPage * eventPageSize, totalEvents)} of ${totalEvents}`}</span>
+    <button class="event-page-button" id="event-page-next" type="button" aria-label="Next page" ${showAllEvents || eventPage >= totalPages ? 'disabled' : ''}>›</button>
+    <button class="event-show-all" id="event-show-all" type="button">${showAllEvents ? 'Paginate' : 'Show all'}</button>
+  `;
   $('#all-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.length;
   $('#week-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000).length;
 }
@@ -187,6 +417,7 @@ async function loadCalendar() {
     const data = await response.json();
     calendarEvents = data.events || [];
     calendarSource = data.source || 'unknown';
+    calendarUpdatedAt = data.updatedAt || calendarUpdatedAt;
     updateDashboardTimestamp(data.updatedAt);
     $('#calendar-source').textContent = `${calendarSource === 'mongodb' ? 'TheSportsDB' : 'Calendar'} · ${data.updatedAt ? `updated ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(new Date(data.updatedAt))} UTC` : calendarSource}`;
     renderRegionOptions(); renderLeagueOptions(); renderEvents(); renderRegions(); renderMetrics();
@@ -205,6 +436,7 @@ async function loadNewsSignals() {
     const data = await response.json();
     newsSignals = data.signals || [];
     newsSignalSource = data.source || 'unknown';
+    newsUpdatedAt = data.updatedAt || newsUpdatedAt;
     updateDashboardTimestamp(data.updatedAt);
   } catch {
     newsSignals = [];
@@ -212,6 +444,7 @@ async function loadNewsSignals() {
   }
   renderEvents();
   renderSources();
+  renderMetrics();
 }
 
 async function loadOddsMovements() {
@@ -222,6 +455,7 @@ async function loadOddsMovements() {
     const data = await response.json();
     oddsMovements = data.movements || [];
     oddsMovementSource = data.source || 'unknown';
+    oddsUpdatedAt = data.updatedAt || oddsUpdatedAt;
     updateDashboardTimestamp(data.updatedAt);
   } catch {
     oddsMovements = [];
@@ -229,6 +463,7 @@ async function loadOddsMovements() {
   }
   renderEvents();
   renderSources();
+  renderMetrics();
 }
 
 async function loadHypeIndex() {
@@ -246,14 +481,18 @@ async function loadHypeIndex() {
   }
   renderEvents();
   renderSources();
+  renderMetrics();
 }
 
 async function loadHypeHistory() {
   hypeHistorySource = 'loading';
   renderChart();
   try {
-    const params = new URLSearchParams({ days: $('#chart-days').value, region: $('#region-filter').value });
+    const periodDays = getTimeWindowDays($('#period-filter').value);
+    const chartDays = Math.min(Number($('#chart-days').value), periodDays);
+    const params = new URLSearchParams({ days: String(chartDays), region: $('#region-filter').value });
     if ($('#sport-filter').value !== 'All sports') params.set('sport', $('#sport-filter').value);
+    if ($('#league-filter').value) params.set('league', $('#league-filter').value);
     const response = await fetch(`/api/hype-history?${params}`);
     if (!response.ok) throw new Error('Hype history unavailable');
     const data = await response.json();
@@ -265,24 +504,59 @@ async function loadHypeHistory() {
     hypeHistorySource = 'unavailable';
   }
   renderChart();
+  renderMetrics();
 }
 
 function renderSources() {
+  const formatUpdate = (value) => {
+    if (!value) return 'not updated';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'not updated';
+    return `updated ${new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'UTC'
+    }).format(date)} UTC`;
+  };
+  const sourceState = (sourceName, sourceStatus, timestamp, freshnessMs) => {
+    if (sourceStatus === 'loading') return { state: 'Checking', tone: 'warn', ago: 'checking live data' };
+    if (sourceStatus === 'unavailable' || sourceStatus === 'stale') return { state: 'Unavailable', tone: 'warn', ago: formatUpdate(timestamp) };
+    if (!timestamp) return { state: 'No recent data', tone: 'warn', ago: 'waiting for sync' };
+    const age = Date.now() - new Date(timestamp).getTime();
+    if (Number.isFinite(age) && freshnessMs && age > freshnessMs) return { state: 'Delayed', tone: 'warn', ago: formatUpdate(timestamp) };
+    return { state: 'Operational', tone: 'good', ago: formatUpdate(timestamp) };
+  };
   const sources = snapshot.sources.map((source) => {
     if (source.provider === 'Wikipedia') {
       const latest = hypeScores.map((item) => item.components?.wikipedia?.updatedAt).filter(Boolean).sort((a,b) => new Date(b) - new Date(a))[0];
-      const available = hypeIndexSource === 'mongodb' && Boolean(latest);
-      return { ...source, state: available ? 'Operational' : hypeIndexSource === 'loading' ? 'Checking' : 'No recent data', tone: available ? 'good' : 'warn', ago: latest ? `updated ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(new Date(latest))} UTC` : 'waiting for sync' };
+      wikipediaUpdatedAt = latest || wikipediaUpdatedAt;
+      const status = hypeIndexSource === 'loading' ? 'loading' : hypeIndexSource === 'mongodb' ? 'connected' : hypeIndexSource;
+      const real = sourceState(source.name, status, wikipediaUpdatedAt, 26 * 60 * 60 * 1000);
+      return { ...source, ...real };
     }
     if (source.provider === 'Open odds') {
       const latest = [...oddsMovements].sort((a,b) => new Date(b.snapshotAt) - new Date(a.snapshotAt))[0];
-      const available = oddsMovementSource === 'mongodb' && Boolean(latest);
-      return { ...source, state: available ? 'Operational' : oddsMovementSource === 'loading' ? 'Checking' : 'No recent data', tone: available ? 'good' : 'warn', ago: latest ? `updated ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(new Date(latest.snapshotAt))} UTC` : 'waiting for sync' };
+      oddsUpdatedAt = latest?.snapshotAt || oddsUpdatedAt;
+      const status = oddsMovementSource === 'loading' ? 'loading' : oddsMovementSource === 'mongodb' ? 'connected' : oddsMovementSource;
+      const real = sourceState(source.name, status, oddsUpdatedAt, 13 * 60 * 60 * 1000);
+      return { ...source, ...real };
     }
-    if (source.provider !== 'GDELT') return source;
-    const latest = [...(newsSignals || [])].sort((a,b) => new Date(b.fetchedAt) - new Date(a.fetchedAt))[0];
-    const available = newsSignalSource === 'mongodb' && Boolean(latest);
-    return { ...source, state: available ? 'Operational' : newsSignalSource === 'loading' ? 'Checking' : 'No recent data', tone: available ? 'good' : 'warn', ago: latest ? `updated ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(new Date(latest.fetchedAt))} UTC` : 'waiting for sync' };
+    if (source.provider === 'Sports data') {
+      const status = calendarSource === 'loading' ? 'loading' : calendarSource === 'mongodb' ? 'connected' : calendarSource;
+      const real = sourceState(source.name, status, calendarUpdatedAt, 7 * 60 * 60 * 1000);
+      return { ...source, ...real };
+    }
+    if (source.provider === 'GDELT') {
+      const latest = [...(newsSignals || [])].sort((a,b) => new Date(b.fetchedAt) - new Date(a.fetchedAt))[0];
+      newsUpdatedAt = latest?.fetchedAt || newsUpdatedAt;
+      const status = newsSignalSource === 'loading' ? 'loading' : newsSignalSource === 'mongodb' ? 'connected' : newsSignalSource;
+      const real = sourceState(source.name, status, newsUpdatedAt, 7 * 60 * 60 * 1000);
+      return { ...source, ...real };
+    }
+    return source;
   });
   $('#source-list').innerHTML = sources.map((source,index) => `<div class="source-row"><span class="source-icon">${['N','A','E','O'][index]}</span><span class="source-copy"><b>${esc(source.name)}</b><small>${esc(source.provider)}</small></span><span class="source-state"><b class="${source.tone==='warn'?'warn':''}">${esc(source.state)}</b><small>${esc(source.ago)}</small></span></div>`).join('');
   $('#source-health-count').textContent = `${sources.filter((source) => source.state === 'Operational').length} / ${sources.length} live`;
@@ -290,6 +564,31 @@ function renderSources() {
 
 function render() { renderMetrics(); renderChart(); renderRegions(); renderEvents(); renderSources(); }
 function showToast(message) { const toast=$('#toast'); toast.textContent=message; toast.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.classList.remove('show'),2800); }
+
+function closeMetricHelp() {
+  $('#metric-help-backdrop').hidden = true;
+}
+
+function openMetricHelp(index) {
+  const metric = currentMetricCards[Number(index)];
+  if (!metric?.help) return;
+  let currentValue = 'N/A';
+  if (metric.value !== null && Number.isFinite(metric.value)) {
+    currentValue = `${metric.value.toFixed(metric.suffix === '/ 100' || metric.suffix === '%' ? 1 : 1)}${metric.suffix ? ` ${metric.suffix.trim()}` : ''}`;
+  } else if (Number.isFinite(metric.value)) {
+    currentValue = String(metric.value);
+  }
+  $('#metric-help-title').textContent = metric.label;
+  $('#metric-help-content').innerHTML = `<div class="metric-help-grid">
+    <div class="metric-help-row"><b>Current value</b><span class="metric-help-current">${esc(currentValue)}</span></div>
+    <div class="metric-help-row"><b>Data source</b><span>${esc(metric.help.source)}</span></div>
+    <div class="metric-help-row"><b>How it is calculated</b><p>${esc(metric.help.formula)}</p></div>
+    <div class="metric-help-row"><b>Interpretation</b><p>${esc(metric.help.detail)}</p></div>
+    <div class="metric-help-row"><b>Current coverage</b><p>${esc(metric.help.current)}</p></div>
+  </div>`;
+  $('#metric-help-backdrop').hidden = false;
+  setTimeout(() => $('#metric-help-close').focus(), 0);
+}
 
 function updateDashboardTimestamp(updatedAt) {
   if (updatedAt) {
@@ -405,6 +704,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !$('#auth-backdrop').hidden) closeAuth();
   if (event.key === 'Escape' && !$('#feedback-backdrop').hidden) closeFeedback();
   if (event.key === 'Escape' && !$('#export-backdrop').hidden) closeExportConfirm();
+  if (event.key === 'Escape' && !$('#metric-help-backdrop').hidden) closeMetricHelp();
 });
 $('#auth-modal-content').addEventListener('click', (event) => {
   const viewButton = event.target.closest('[data-auth-view]');
@@ -496,27 +796,44 @@ $('#feedback-form').addEventListener('submit', (event) => {
   })();
 });
 
+$('#metrics').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-metric-help]');
+  if (button) openMetricHelp(button.dataset.metricHelp);
+});
+$('#metric-help-close').addEventListener('click', closeMetricHelp);
+$('#metric-help-backdrop').addEventListener('click', (event) => {
+  if (event.target === $('#metric-help-backdrop')) closeMetricHelp();
+});
+
 $('#region-filter').addEventListener('change', () => {
+  eventPage = 1;
+  showAllEvents = false;
   $('#region-list').dataset.selected = $('#region-filter').value === 'Global' ? '' : $('#region-filter').value;
   renderMetrics();
   renderEvents();
   renderRegions();
   void loadHypeHistory();
 });
-$('#sport-filter').addEventListener('change', () => { renderMetrics(); renderEvents(); void loadHypeHistory(); });
-$('#period-filter').addEventListener('change', renderMetrics);
+$('#sport-filter').addEventListener('change', () => { eventPage = 1; showAllEvents = false; renderMetrics(); renderEvents(); void loadHypeHistory(); });
+$('#period-filter').addEventListener('change', () => {
+  eventPage = 1;
+  showAllEvents = false;
+  renderMetrics();
+  renderEvents();
+  void loadHypeHistory();
+});
 $('#chart-days').addEventListener('change', () => { void loadHypeHistory(); });
-$('#event-search').addEventListener('input', renderEvents);
-$('#league-filter').addEventListener('change', renderEvents);
+$('#event-search').addEventListener('input', () => { eventPage = 1; showAllEvents = false; renderEvents(); });
+$('#league-filter').addEventListener('change', () => { eventPage = 1; showAllEvents = false; renderMetrics(); renderEvents(); renderRegions(); void loadHypeHistory(); });
 document.querySelectorAll('.table-tab').forEach((tab) => tab.addEventListener('click', () => {
   document.querySelectorAll('.table-tab').forEach((item) => item.classList.remove('active'));
-  tab.classList.add('active'); activeTab = tab.dataset.tab; renderEvents();
+  tab.classList.add('active'); activeTab = tab.dataset.tab; eventPage = 1; showAllEvents = false; renderEvents();
 }));
 $('#reset-filters').addEventListener('click', () => {
   $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='24h'; $('#event-search').value=''; $('#league-filter').value='';
   $('#region-list').dataset.selected='';
   document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All fixtures'));
-  activeTab='All fixtures'; render(); void loadHypeHistory(); showToast('Filters reset to the global 24-hour view.');
+  activeTab='All fixtures'; eventPage=1; showAllEvents=false; render(); void loadHypeHistory(); showToast('Filters reset to the global 24-hour view.');
 });
 function closeExportConfirm() {
   $('#export-backdrop').hidden = true;
@@ -526,11 +843,13 @@ function exportEventReport() {
   const sport = $('#sport-filter').value;
   const region = $('#region-filter').value;
   const league = $('#league-filter').value;
+  const period = $('#period-filter').value;
   const query = $('#event-search').value.trim().toLowerCase();
   let events = calendarEvents ? [...calendarEvents] : [];
   if (region !== 'Global') events = events.filter((event) => event.countryCode === region);
   if (sport !== 'All sports') events = events.filter((event) => event.sport === sport || (sport === 'Football' && event.sport === 'Soccer'));
   if (league) events = events.filter((event) => event.league === league);
+  events = applyTimeWindow(events, period);
   if (activeTab === 'Next 7 days') events = events.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
   if (query) events = events.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
 
@@ -576,6 +895,32 @@ $('#export-cancel').addEventListener('click', closeExportConfirm);
 $('#export-confirm').addEventListener('click', exportEventReport);
 $('#export-backdrop').addEventListener('click', (event) => { if (event.target === $('#export-backdrop')) closeExportConfirm(); });
 $('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); void loadHypeIndex(); void loadHypeHistory(); });
+document.addEventListener('click', (event) => {
+  const leagueButton = event.target.closest('[data-league]');
+  if (leagueButton && leagueButton.dataset.league) {
+    const leagueSelect = $('#league-filter');
+    leagueSelect.value = leagueButton.dataset.league;
+    eventPage = 1;
+    showAllEvents = false;
+    renderMetrics();
+    renderEvents();
+    renderRegions();
+    void loadHypeHistory();
+  }
+  if (event.target.id === 'event-page-prev' && eventPage > 1) {
+    eventPage -= 1;
+    renderEvents();
+  }
+  if (event.target.id === 'event-page-next') {
+    eventPage += 1;
+    renderEvents();
+  }
+  if (event.target.id === 'event-show-all') {
+    showAllEvents = !showAllEvents;
+    eventPage = 1;
+    renderEvents();
+  }
+});
 $('#region-list').addEventListener('click',(event)=>{
   const chip=event.target.closest('[data-country-code]');
   if(chip) selectCountry(chip.dataset.countryCode);
@@ -589,18 +934,28 @@ $('#world-map').addEventListener('keydown',(event)=>{
   if(country && (event.key==='Enter' || event.key===' ')) { event.preventDefault(); selectCountry(country.dataset.code); }
 });
 function selectCountry(code) {
-  const country=snapshot.regions.find((region)=>region.code===code);
-  const fixtures=calendarEvents?.filter((event)=>event.countryCode===code) || [];
-  const name=fixtures[0]?.country || country?.name || code;
-  if(!country && !fixtures.length) return;
-  $('#region-list').dataset.selected=code;
   const regionFilter=$('#region-filter');
+  const selected = $('#region-list').dataset.selected;
+  if (code === 'Global' || (code && selected === code)) {
+    regionFilter.value='Global';
+    $('#region-list').dataset.selected='';
+    renderRegions();
+    renderEvents();
+    renderMetrics();
+    void loadHypeHistory();
+    showToast('GEO filter reset. Showing all countries.');
+    return;
+  }
+  const fixtures=calendarEvents?.filter((event)=>event.countryCode===code) || [];
+  const name=fixtures[0]?.country || code;
+  if(!fixtures.length) return;
+  $('#region-list').dataset.selected=code;
   if ([...regionFilter.options].some((option)=>option.value===code)) regionFilter.value=code;
   renderRegions();
   renderEvents();
   renderMetrics();
   void loadHypeHistory();
-  showToast(calendarEvents === null ? `${name}: ${country.status === 'upcoming' ? 'upcoming' : 'live'} competitions · attention ${country.value}/100.` : `${name}: ${fixtures.length} upcoming fixture${fixtures.length === 1 ? '' : 's'} in the calendar.`);
+  showToast(`${name}: ${fixtures.length} upcoming fixture${fixtures.length === 1 ? '' : 's'} in the calendar.`);
 }
 const regionViewButton = $('#region-view');
 if (regionViewButton) {
