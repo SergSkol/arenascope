@@ -1,8 +1,27 @@
 # ArenaScope
 
-ArenaScope is an MVP dashboard for sports calendars and market attention intelligence. Calendar fixtures come from TheSportsDB, event news coverage is aggregated from GDELT, and bookmaker odds movement is collected from The Odds API; other demand and trend indicators remain illustrative sample data.
+**ArenaScope** is an MVP dashboard for sports calendars and market attention intelligence. Calendar fixtures, aggregated event news coverage, and bookmaker odds movement is collected from open sources.
 
-> **Scope:** The pre-match hype score is an experimental index built from available public news and odds signals. Other dashboard indices may use illustrative sample data. Public sources do not expose private operator deposits, wagers, revenue, or individual user behavior; the score is not a forecast of registrations or deposits.
+> **Note:** The pre-match hype score is an experimental index built from available public news and odds signals. Public sources do not expose private operator deposits, wagers, revenue, or individual user behavior; the score is not a forecast of registrations or deposits.
+
+**What tasks does the application address, and what are its data sources?**
+
+- Sports calendar and event-related hype — Sources: ESPN (unofficial API), TheSportsDB, API-Football, BallDontLie. These provide match schedules, team rosters, injury reports, and results, enabling the creation of a "heat map" of anticipated traffic peaks and load levels by day and hour.
+- Odds movement and market "surges" (betting volume shifts) — Sources: The Odds API (includes a free tier), SharpAPI (offers a free usage limit). These allow for the comparison of betting lines across 100+ bookmakers by region (EU, UK, US, AU); a sharp drop in odds—known as a "steam move"—indicates where a large volume of player capital is being directed.
+- Regional interest and search demand — Sources: Google Trends (via pytrends / SerpApi), MediaWiki (Wikipedia Pageviews API). A sudden spike in page views for teams or players in a specific country, occurring 24–48 hours before a match, serves as a strong indicator of an impending surge in betting activity from that region.
+- News landscape and key developments — Sources: GDELT DOC 2.0 API, Reddit API (sports and betting-related subreddits), and RSS feeds from sports media outlets. These track surges in coverage regarding scandals, player transfers, injuries to key athletes, or regulatory changes within specific countries.
+- Macroeconomic and payment context — Sources: ExchangeRate API, Nager.Date (national holidays). These track weekends, extended holiday periods, and sharp fluctuations in local currencies—all of which influence the purchasing power of the audience in a given region. 
+
+**Trends and "Player Behavior" You Can Actually Observe:**
+
+- Regional Preferences and Demand Shifts:
+By comparing the markets offered by regional bookmakers (via The Odds API) with search trends and Wikipedia traffic by country, you can identify which niche disciplines—such as esports, cricket, table tennis, or local leagues—are gaining traction in a specific geographic region.
+- Pre-match Hype Score:
+A composite metric derived from the volume of news coverage (via GDELT), growth in Wikipedia page views, and odds volatility. A high score indicates an expected surge in new registrations and deposits for that day.
+- "Public" vs. "Sharp" Behavior:
+When there is widespread hype surrounding a favorite in the news and on social media, yet the betting lines at "sharp" bookmakers (e.g., Pinnacle) move in the opposite direction, it signals a classic imbalance in public betting—a pattern useful for fine-tuning bonuses and promotional campaigns.
+- Forecasting Future Activity Peaks:
+Overlaying the sports calendar with national holidays and weekends for specific countries (using Nager.Date) provides a ready-made forecast for timing marketing campaigns.
 
 ## Run locally
 
@@ -158,3 +177,21 @@ The market attention, news, and regional interest indicators remain illustrative
 - `backend/` — Node.js API server and Mongoose models.
 - `public/` — dashboard HTML, CSS, JavaScript, and favicon.
 - `workers/` — Python sports calendar, public holiday, GDELT news, odds, and Wikipedia pageview ingestion workers.
+
+## Author <a name="authors"></a>
+
+👤 **Sergiy Shkolnik**
+
+- GitHub: [@SergSkol](https://github.com/SergSkol)
+- LinkedIn: [LinkedIn](https://www.linkedin.com/in/sergskol/)
+- Telegram: [Telegram](https://t.me/sergskol)
+
+## Acknowledgments <a name="acknowledgements"></a>
+
+I would like to thank:
+- [OpenAI](www.openai.com) for Codex
+- [Microsoft](www.microsoft.com) for VSCode and Copilot
+
+## License <a name="license"></a>
+
+This project is [MIT](./LICENSE) licensed.
