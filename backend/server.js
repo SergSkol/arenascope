@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from 'node:crypto';
 import mongoose from 'mongoose';
 import DashboardSnapshot from './models/DashboardSnapshot.js';
 import CalendarEvent from './models/CalendarEvent.js';
@@ -9,6 +10,8 @@ import PublicHoliday from './models/PublicHoliday.js';
 import NewsSignal from './models/NewsSignal.js';
 import OddsSnapshot from './models/OddsSnapshot.js';
 import AudienceInterest from './models/AudienceInterest.js';
+import User from './models/User.js';
+import AuthSession from './models/AuthSession.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const publicRoot = path.join(root, 'public');
@@ -20,6 +23,82 @@ const contentTypes = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml'
 };
+
+const SESSION_COOKIE = 'arenascope_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const HASH_ITERATIONS = 210_000;
+
+function jsonResponse(response, status, payload) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  }).end(JSON.stringify(payload));
+}
+
+async function readJsonBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 16_384) throw Object.assign(new Error('Request body is too large'), { statusCode: 413 });
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw Object.assign(new Error('Invalid JSON body'), { statusCode: 400 });
+  }
+}
+
+function hashToken(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function passwordHash(password, salt) {
+  return pbkdf2Sync(password, salt, HASH_ITERATIONS, 32, 'sha256').toString('hex');
+}
+
+function verifyPassword(password, salt, expectedHash) {
+  const actual = Buffer.from(passwordHash(password, salt), 'hex');
+  const expected = Buffer.from(expectedHash, 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function parseCookies(header) {
+  const cookies = {};
+  for (const part of (header || '').split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0) continue;
+    cookies[part.slice(0, separator).trim()] = decodeURIComponent(part.slice(separator + 1).trim());
+  }
+  return cookies;
+}
+
+function sessionCookie(token) {
+  const secure = process.env.APP_URL?.startsWith('https://') ? '; Secure' : '';
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secure}`;
+}
+
+function clearSessionCookie() {
+  const secure = process.env.APP_URL?.startsWith('https://') ? '; Secure' : '';
+  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`;
+}
+
+async function getAuthenticatedUser(request) {
+  const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
+  if (!token) return null;
+  const session = await AuthSession.findOne({
+    sessionTokenHash: hashToken(token),
+    expiresAt: { $gt: new Date() }
+  }).lean().maxTimeMS(1_500);
+  if (!session) return null;
+  return User.findById(session.userId).select({ name: 1, email: 1, verifiedAt: 1 }).lean().maxTimeMS(1_500);
+}
+
+function publicUser(user) {
+  return user ? { id: String(user._id), name: user.name, email: user.email, verified: Boolean(user.verifiedAt) } : null;
+}
 
 const demoSnapshot = {
   updatedAt: new Date().toISOString(),
@@ -592,16 +671,377 @@ async function getHypeHistory(url, response) {
   }
 }
 
+async function sendMailjet({ to, subject, text, html, replyTo }) {
+  const apiKey = process.env.MAILJET_API_KEY?.trim();
+  const secretKey = process.env.MAILJET_SECRET_KEY?.trim();
+  const fromEmail = process.env.MAILJET_FROM_EMAIL?.trim();
+  if (!apiKey || !secretKey || !fromEmail) {
+    throw new Error('Mailjet environment variables are not configured');
+  }
+  const response = await fetch('https://api.mailjet.com/v3.1/send', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Basic ${Buffer.from(`${apiKey}:${secretKey}`).toString('base64')}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      Messages: [{
+        From: { Email: fromEmail, Name: process.env.MAILJET_FROM_NAME?.trim() || 'ArenaScope' },
+        To: [{ Email: to }],
+        ...(replyTo ? { ReplyTo: { Email: replyTo } } : {}),
+        Subject: subject,
+        TextPart: text,
+        HTMLPart: html
+      }]
+    })
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Mailjet returned ${response.status}: ${detail.slice(0, 300)}`);
+  }
+  return response.json();
+}
+
+function verificationUrl(token) {
+  const base = (process.env.APP_URL?.trim() || `http://${process.env.HOST || 'localhost'}:${process.env.PORT || 3000}`).replace(/\/+$/, '');
+  return `${base}/api/auth/verify?token=${encodeURIComponent(token)}`;
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[character]);
+}
+
+async function handleFeedback(request, response) {
+  try {
+    const body = await readJsonBody(request);
+    let email = String(body.email || '').trim().toLowerCase();
+    let name = null;
+    if (mongoState === 'connected') {
+      const user = await getAuthenticatedUser(request);
+      if (user) {
+        email = user.email;
+        name = user.name;
+      }
+    }
+    const message = String(body.message || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      jsonResponse(response, 400, { error: 'Enter a valid email address' });
+      return;
+    }
+    if (!message || message.length > 5000) {
+      jsonResponse(response, 400, { error: 'Message must contain from 1 to 5000 characters' });
+      return;
+    }
+    const contactEmail = process.env.CONTACT_NOTIFICATION_EMAIL?.trim();
+    if (!contactEmail) {
+      jsonResponse(response, 503, { error: 'Feedback delivery is not configured' });
+      return;
+    }
+    await sendMailjet({
+      to: contactEmail,
+      replyTo: email,
+      subject: `ArenaScope feedback from ${email}`,
+      text: `Feedback from ${name ? `${name} <${email}>` : email}\n\n${message}`,
+      html: `<p><strong>Feedback from:</strong> ${name ? `${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;` : escapeHtml(email)}</p><p>${escapeHtml(message).replace(/\r?\n/g, '<br>')}</p>`
+    });
+    jsonResponse(response, 200, { message: 'Feedback sent successfully.' });
+  } catch (error) {
+    if (error.statusCode) jsonResponse(response, error.statusCode, { error: error.message });
+    else {
+      console.error(JSON.stringify({ level: 'error', message: 'Feedback delivery failed', error: error.message }));
+      jsonResponse(response, 502, { error: 'Could not send feedback' });
+    }
+  }
+}
+
+async function handleAuthSignup(request, response) {
+  if (mongoState !== 'connected') {
+    jsonResponse(response, 503, { error: 'User accounts are unavailable because MongoDB is disconnected' });
+    return;
+  }
+  try {
+    const body = await readJsonBody(request);
+    const name = String(body.name || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const confirmation = String(body.passwordConfirmation || '');
+    if (!name || name.length > 80) {
+      jsonResponse(response, 400, { error: 'Name must contain from 1 to 80 characters' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+      jsonResponse(response, 400, { error: 'Enter a valid email address' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      jsonResponse(response, 400, { error: 'Password must contain from 8 to 128 characters' });
+      return;
+    }
+    if (password !== confirmation) {
+      jsonResponse(response, 400, { error: 'Password confirmation does not match' });
+      return;
+    }
+    if (await User.exists({ email })) {
+      jsonResponse(response, 409, { error: 'An account with this email already exists' });
+      return;
+    }
+    const salt = randomBytes(16).toString('hex');
+    const verificationToken = randomBytes(32).toString('hex');
+    const user = await User.create({
+      name,
+      email,
+      passwordSalt: salt,
+      passwordHash: passwordHash(password, salt),
+      verificationTokenHash: hashToken(verificationToken),
+      verificationExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    });
+    const link = verificationUrl(verificationToken);
+    try {
+      await sendMailjet({
+        to: email,
+        subject: 'Verify your ArenaScope account',
+        text: `Hello ${name},\n\nVerify your ArenaScope account: ${link}\n\nThis link expires in 24 hours.`,
+        html: `<p>Hello ${name},</p><p>Verify your ArenaScope account:</p><p><a href="${link}">Verify email</a></p><p>This link expires in 24 hours.</p>`
+      });
+      jsonResponse(response, 201, { message: 'Account created. Check your email and verify the account before signing in.' });
+    } catch (error) {
+      console.error(JSON.stringify({ level: 'error', message: 'Verification email delivery failed', userId: String(user._id), error: error.message }));
+      jsonResponse(response, 201, { message: 'Account created, but the verification email could not be sent. Please contact the administrator.' });
+    }
+  } catch (error) {
+    if (error.statusCode) jsonResponse(response, error.statusCode, { error: error.message });
+    else {
+      console.warn(JSON.stringify({ level: 'warn', message: 'User signup failed', error: safeMongoError(error) }));
+      jsonResponse(response, 500, { error: 'Could not create the account' });
+    }
+  }
+}
+
+async function handleAuthSignin(request, response) {
+  if (mongoState !== 'connected') {
+    jsonResponse(response, 503, { error: 'User accounts are unavailable because MongoDB is disconnected' });
+    return;
+  }
+  try {
+    const body = await readJsonBody(request);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const user = await User.findOne({ email }).maxTimeMS(1_500);
+    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+      jsonResponse(response, 401, { error: 'Incorrect email or password' });
+      return;
+    }
+    if (!user.verifiedAt) {
+      jsonResponse(response, 403, { error: 'Verify your email address before signing in' });
+      return;
+    }
+    const token = randomBytes(32).toString('hex');
+    await AuthSession.create({
+      sessionTokenHash: hashToken(token),
+      userId: user._id,
+      expiresAt: new Date(Date.now() + SESSION_TTL_MS)
+    });
+    response.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Set-Cookie': sessionCookie(token)
+    }).end(JSON.stringify({ user: publicUser(user) }));
+  } catch (error) {
+    if (error.statusCode) jsonResponse(response, error.statusCode, { error: error.message });
+    else {
+      console.warn(JSON.stringify({ level: 'warn', message: 'User sign-in failed', error: safeMongoError(error) }));
+      jsonResponse(response, 500, { error: 'Could not sign in' });
+    }
+  }
+}
+
+async function handleAuthVerify(url, response) {
+  if (mongoState !== 'connected') {
+    jsonResponse(response, 503, { error: 'User verification is unavailable because MongoDB is disconnected' });
+    return;
+  }
+  const token = url.searchParams.get('token') || '';
+  if (!token) {
+    jsonResponse(response, 400, { error: 'Verification token is missing' });
+    return;
+  }
+  try {
+    const user = await User.findOne({
+      verificationTokenHash: hashToken(token),
+      verificationExpiresAt: { $gt: new Date() }
+    });
+    if (!user) {
+      jsonResponse(response, 400, { error: 'Verification link is invalid or has expired' });
+      return;
+    }
+    if (!user.verifiedAt) {
+      user.verifiedAt = new Date();
+      user.verificationTokenHash = null;
+      user.verificationExpiresAt = null;
+      await user.save();
+      const contactEmail = process.env.CONTACT_NOTIFICATION_EMAIL?.trim();
+      if (contactEmail) {
+        try {
+          await sendMailjet({
+            to: contactEmail,
+            subject: 'A new ArenaScope user was verified',
+            text: `A new user was verified.\nName: ${user.name}\nEmail: ${user.email}\nVerified at: ${user.verifiedAt.toISOString()}`,
+            html: `<p>A new user was verified.</p><p><strong>Name:</strong> ${user.name}<br><strong>Email:</strong> ${user.email}<br><strong>Verified at:</strong> ${user.verifiedAt.toISOString()}</p>`
+          });
+        } catch (error) {
+          console.error(JSON.stringify({ level: 'error', message: 'New-user notification email failed', userId: String(user._id), error: error.message }));
+        }
+      }
+    }
+    const page = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Email verified</title></head><body style="font-family:Arial,sans-serif;background:#101511;color:#edf1e8;display:grid;place-items:center;min-height:100vh;margin:0"><main style="text-align:center"><h1>Email verified</h1><p>You can now sign in to ArenaScope.</p><p><a href="/" style="color:#c8f169">Open ArenaScope</a></p></main></body></html>';
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }).end(page);
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'User verification failed', error: safeMongoError(error) }));
+    jsonResponse(response, 500, { error: 'Could not verify the account' });
+  }
+}
+
+async function handleAuthProfile(request, response, url) {
+  if (mongoState !== 'connected') {
+    jsonResponse(response, 503, { error: 'User accounts are unavailable because MongoDB is disconnected' });
+    return;
+  }
+  const user = await getAuthenticatedUser(request);
+  if (!user) {
+    jsonResponse(response, 401, { error: 'Sign in to continue' });
+    return;
+  }
+  if (url.pathname === '/api/auth/me') {
+    jsonResponse(response, 200, { user: publicUser(user) });
+    return;
+  }
+  if (url.pathname === '/api/auth/signout') {
+    const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
+    await AuthSession.deleteOne({ sessionTokenHash: hashToken(token) });
+    response.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Set-Cookie': clearSessionCookie()
+    }).end(JSON.stringify({ user: null }));
+    return;
+  }
+  try {
+    const body = await readJsonBody(request);
+    const account = await User.findById(user._id);
+    if (url.pathname === '/api/auth/profile') {
+      const name = String(body.name || '').trim();
+      if (!name || name.length > 80) {
+        jsonResponse(response, 400, { error: 'Name must contain from 1 to 80 characters' });
+        return;
+      }
+      account.name = name;
+      await account.save();
+    } else if (url.pathname === '/api/auth/password') {
+      const currentPassword = String(body.currentPassword || '');
+      const password = String(body.password || '');
+      const confirmation = String(body.passwordConfirmation || '');
+      if (!verifyPassword(currentPassword, account.passwordSalt, account.passwordHash)) {
+        jsonResponse(response, 401, { error: 'Current password is incorrect' });
+        return;
+      }
+      if (password.length < 8 || password.length > 128) {
+        jsonResponse(response, 400, { error: 'New password must contain from 8 to 128 characters' });
+        return;
+      }
+      if (password !== confirmation) {
+        jsonResponse(response, 400, { error: 'Password confirmation does not match' });
+        return;
+      }
+      account.passwordSalt = randomBytes(16).toString('hex');
+      account.passwordHash = passwordHash(password, account.passwordSalt);
+      await account.save();
+    } else {
+      jsonResponse(response, 404, { error: 'Not found' });
+      return;
+    }
+    jsonResponse(response, 200, { user: publicUser(account) });
+  } catch (error) {
+    if (error.statusCode) jsonResponse(response, error.statusCode, { error: error.message });
+    else {
+      console.warn(JSON.stringify({ level: 'warn', message: 'Profile update failed', error: safeMongoError(error) }));
+      jsonResponse(response, 500, { error: 'Could not update the account' });
+    }
+  }
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
 
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+  if (url.pathname === '/api/health') {
+    if (request.method !== 'GET') {
+      response.writeHead(405, { Allow: 'GET' }).end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ status: 'ok', service: 'arenascope', database: mongoState, mode: mongoState === 'connected' ? 'mongodb' : 'demo' }));
     return;
   }
 
-  if (url.pathname === '/api/health') {
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ status: 'ok', service: 'arenascope', database: mongoState, mode: mongoState === 'connected' ? 'mongodb' : 'demo' }));
+  if (url.pathname === '/api/feedback') {
+    if (request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'POST' }).end();
+      return;
+    }
+    await handleFeedback(request, response);
+    return;
+  }
+
+  if (url.pathname === '/api/auth/signup') {
+    if (request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'POST' }).end();
+      return;
+    }
+    await handleAuthSignup(request, response);
+    return;
+  }
+
+  if (url.pathname === '/api/auth/signin') {
+    if (request.method !== 'POST') {
+      response.writeHead(405, { Allow: 'POST' }).end();
+      return;
+    }
+    await handleAuthSignin(request, response);
+    return;
+  }
+
+  if (url.pathname === '/api/auth/verify') {
+    if (request.method !== 'GET') {
+      response.writeHead(405, { Allow: 'GET' }).end();
+      return;
+    }
+    await handleAuthVerify(url, response);
+    return;
+  }
+
+  if (['/api/auth/me', '/api/auth/signout', '/api/auth/profile', '/api/auth/password'].includes(url.pathname)) {
+    if (url.pathname === '/api/auth/me' && request.method === 'GET') {
+      await handleAuthProfile(request, response, url);
+      return;
+    }
+    if (url.pathname === '/api/auth/signout' && request.method === 'POST') {
+      await handleAuthProfile(request, response, url);
+      return;
+    }
+    if (['/api/auth/profile', '/api/auth/password'].includes(url.pathname) && request.method === 'PUT') {
+      await handleAuthProfile(request, response, url);
+      return;
+    }
+    response.writeHead(405, { Allow: 'GET, POST, PUT' }).end();
+    return;
+  }
+
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    response.writeHead(405, { Allow: 'GET, HEAD' }).end();
     return;
   }
 

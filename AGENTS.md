@@ -9,7 +9,7 @@ This repository contains an MVP web application for **Sports iGaming Market & Tr
 
 ## Tech Stack & Runtime Environment
 - **Node.js:** v26 (JavaScript — keep code idiomatic, clean, and compatible with modern Node.js 26 features).
-- **Frontend:** Next.js + React (JavaScript) for interactive dashboards, GEO/sport/time-window filters, trend charts, and event hype heatmaps.
+- **Frontend:** React (JavaScript) for interactive dashboards, GEO/sport/time-window filters, trend charts, and event hype heatmaps.
 - **Backend / API Layer:** Express.js (JavaScript) exposing REST endpoints for pre-aggregated trend snapshots, time-series indices, entity lookups, and health checks.
 - **Database & ODM:** MongoDB (e.g., MongoDB Atlas M0 free tier, ~512 MB storage limit including indexes) with **Mongoose**.
 - **Data Ingestion & Analytics Workers:** **Python** scripts/workers fetching external APIs, normalizing entity names, computing rolling baselines / z-scores / anomaly flags, and persisting compact aggregates into MongoDB.
@@ -18,9 +18,9 @@ This repository contains an MVP web application for **Sports iGaming Market & Tr
 ---
 
 ## Repository & Architecture Guidelines
-Structure or organize the project cleanly with clear boundaries between the Next.js frontend, Express API, Mongoose models, and Python ingestion pipelines:
+Structure or organize the project cleanly with clear boundaries between the frontend, Express API, Mongoose models, and Python ingestion pipelines:
 
-- `frontend/` (or `apps/web/`): Next.js + React application.
+- `frontend/` (or `apps/web/`): React application.
   - Consume Express API endpoints rather than hitting external third-party APIs directly from the browser.
   - Provide clear controls for region/country, sport/league, date/horizon window, and metric type.
 - `backend/` (or `apps/api/`): Express.js REST API + Mongoose schemas.
@@ -35,7 +35,7 @@ Structure or organize the project cleanly with clear boundaries between the Next
 ---
 
 ## Coding Standards & Best Practices
-1. **Language Consistency:** Write application code in **JavaScript** (Node.js 26, Express, Next.js/React) and data/ingestion/analytics scripts in **Python**. Keep all documentation and comments clear and consistent.
+1. **Language Consistency:** Write application code in **JavaScript** (Node.js 26, Express, React) and data/ingestion/analytics scripts in **Python**. Keep all documentation and comments clear and consistent.
 2. **Configuration & Secrets:** Never hardcode API keys, connection strings, or secrets. Read all configuration from environment variables (`process.env` in JS, `os.environ` in Python) and document every required variable in `.env.example`.
 3. **Resilience & Observability:**
    - Every external API call and database operation must have explicit error handling, timeouts, and structured logging.

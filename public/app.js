@@ -29,6 +29,8 @@ let hypeHistory = [];
 let hypeHistorySource = 'loading';
 let activeTab = 'All fixtures';
 let toastTimer;
+let currentUser = null;
+let authView = 'menu';
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 
@@ -263,6 +265,189 @@ function renderSources() {
 function render() { renderMetrics(); renderChart(); renderRegions(); renderEvents(); renderSources(); }
 function showToast(message) { const toast=$('#toast'); toast.textContent=message; toast.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.classList.remove('show'),2800); }
 
+function updateProfileUI() {
+  const avatar = $('#profile-avatar');
+  const label = $('#greeting-name');
+  if (currentUser) {
+    avatar.textContent = currentUser.name.trim().charAt(0).toUpperCase();
+    avatar.classList.add('logged-in');
+    label.textContent = currentUser.name;
+  } else {
+    avatar.textContent = '○';
+    avatar.classList.remove('logged-in');
+    label.textContent = 'guest';
+  }
+}
+
+function openAuth(view = 'menu') {
+  authView = view;
+  $('#auth-backdrop').hidden = false;
+  $('#profile-button').setAttribute('aria-expanded', 'true');
+  renderAuthModal();
+  setTimeout(() => $('#auth-modal-content input')?.focus(), 0);
+}
+
+function closeAuth() {
+  $('#auth-backdrop').hidden = true;
+  $('#profile-button').setAttribute('aria-expanded', 'false');
+}
+
+function renderAuthModal() {
+  const content = $('#auth-modal-content');
+  if (!currentUser) {
+    if (authView === 'signup') {
+      content.innerHTML = `<div class="auth-heading"><span>SIGN UP</span><h2 id="auth-modal-title">Create your account</h2></div><form class="auth-form" id="signup-form"><label>Name<input name="name" autocomplete="name" maxlength="80" required></label><label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label><label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label><label>Confirm password<input name="passwordConfirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label><p class="auth-error" id="auth-error"></p><button class="auth-primary" type="submit">Create user</button><button class="auth-switch" type="button" data-auth-view="signin">Already have an account? Sign in</button></form>`;
+    } else if (authView === 'signin') {
+      content.innerHTML = `<div class="auth-heading"><span>SIGN IN</span><h2 id="auth-modal-title">Welcome back</h2></div><form class="auth-form" id="signin-form"><label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label><label>Password<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label><p class="auth-error" id="auth-error"></p><button class="auth-primary" type="submit">Sign in</button><button class="auth-switch" type="button" data-auth-view="signup">New here? Sign up</button></form>`;
+    } else {
+      content.innerHTML = `<div class="auth-heading"><span>PROFILE</span><h2 id="auth-modal-title">Guest account</h2></div><div class="auth-actions"><button class="auth-primary" type="button" data-auth-view="signup">Sign up</button><button class="auth-secondary" type="button" data-auth-view="signin">Sign in</button></div>`;
+    }
+  } else if (authView === 'name') {
+    content.innerHTML = `<div class="auth-heading"><span>PROFILE</span><h2 id="auth-modal-title">Edit name</h2></div><form class="auth-form" id="name-form"><label>Name<input name="name" autocomplete="name" maxlength="80" value="${esc(currentUser.name)}" required></label><p class="auth-error" id="auth-error"></p><button class="auth-primary" type="submit">Save name</button><button class="auth-switch" type="button" data-auth-view="menu">Back to profile</button></form>`;
+  } else if (authView === 'password') {
+    content.innerHTML = `<div class="auth-heading"><span>PROFILE</span><h2 id="auth-modal-title">Change password</h2></div><form class="auth-form" id="password-form"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label><label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label><label>Confirm new password<input name="passwordConfirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label><p class="auth-error" id="auth-error"></p><button class="auth-primary" type="submit">Change password</button><button class="auth-switch" type="button" data-auth-view="menu">Back to profile</button></form>`;
+  } else {
+    content.innerHTML = `<div class="auth-heading"><span>PROFILE</span><h2 id="auth-modal-title">${esc(currentUser.name)}</h2><p>${esc(currentUser.email)}</p></div><div class="auth-actions"><button class="auth-secondary" type="button" data-auth-view="password">Change password</button><button class="auth-secondary" type="button" data-auth-view="name">Edit name</button><button class="auth-danger" id="signout-button" type="button">Sign out</button></div>`;
+  }
+}
+
+async function readAuthResponse(response) {
+  const data = await response.json().catch(() => ({ error: 'The server returned an invalid response' }));
+  if (!response.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+async function loadCurrentUser() {
+  try {
+    const response = await fetch('/api/auth/me');
+    if (!response.ok) { currentUser = null; }
+    else { const data = await response.json(); currentUser = data.user || null; }
+  } catch {
+    currentUser = null;
+  }
+  updateProfileUI();
+}
+
+function openFeedback() {
+  const emailInput = $('#feedback-email');
+  emailInput.value = currentUser?.email || '';
+  emailInput.readOnly = Boolean(currentUser);
+  $('#feedback-error').textContent = '';
+  $('#feedback-backdrop').hidden = false;
+  setTimeout(() => (currentUser ? $('#feedback-form textarea') : emailInput)?.focus(), 0);
+}
+
+function closeFeedback() {
+  $('#feedback-backdrop').hidden = true;
+  $('#feedback-form').reset();
+  $('#feedback-error').textContent = '';
+}
+
+$('#profile-button').addEventListener('click', () => openAuth('menu'));
+$('#feedback-button').addEventListener('click', openFeedback);
+$('#feedback-close').addEventListener('click', closeFeedback);
+$('#feedback-backdrop').addEventListener('click', (event) => {
+  if (event.target === $('#feedback-backdrop')) closeFeedback();
+});
+$('#auth-close').addEventListener('click', closeAuth);
+$('#auth-backdrop').addEventListener('click', (event) => {
+  if (event.target === $('#auth-backdrop')) closeAuth();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('#auth-backdrop').hidden) closeAuth();
+  if (event.key === 'Escape' && !$('#feedback-backdrop').hidden) closeFeedback();
+  if (event.key === 'Escape' && !$('#export-backdrop').hidden) closeExportConfirm();
+});
+$('#auth-modal-content').addEventListener('click', (event) => {
+  const viewButton = event.target.closest('[data-auth-view]');
+  if (viewButton) openAuth(viewButton.dataset.authView);
+  if (event.target.id === 'signout-button') {
+    void (async () => {
+      try {
+        const response = await fetch('/api/auth/signout', { method: 'POST' });
+        await readAuthResponse(response);
+        currentUser = null;
+        updateProfileUI();
+        closeAuth();
+        showToast('Signed out.');
+      } catch (error) {
+        showToast(error.message);
+      }
+    })();
+  }
+});
+
+$('#auth-modal-content').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const errorNode = form.querySelector('#auth-error');
+  const button = form.querySelector('[type="submit"]');
+  const formData = Object.fromEntries(new FormData(form));
+  errorNode.textContent = '';
+  button.disabled = true;
+  let endpoint;
+  let method = 'POST';
+  if (form.id === 'signup-form') endpoint = '/api/auth/signup';
+  if (form.id === 'signin-form') endpoint = '/api/auth/signin';
+  if (form.id === 'name-form') { endpoint = '/api/auth/profile'; method = 'PUT'; }
+  if (form.id === 'password-form') { endpoint = '/api/auth/password'; method = 'PUT'; }
+  void (async () => {
+    try {
+      const response = await fetch(endpoint, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData)
+      });
+      const data = await readAuthResponse(response);
+      if (form.id === 'signup-form') {
+        closeAuth();
+        showToast(data.message);
+      } else if (form.id === 'signin-form') {
+        currentUser = data.user;
+        updateProfileUI();
+        closeAuth();
+        showToast(`Welcome, ${currentUser.name}.`);
+      } else {
+        currentUser = data.user;
+        updateProfileUI();
+        authView = 'menu';
+        renderAuthModal();
+        showToast(form.id === 'name-form' ? 'Name updated.' : 'Password changed.');
+      }
+    } catch (error) {
+      errorNode.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  })();
+});
+
+$('#feedback-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const errorNode = $('#feedback-error');
+  const button = form.querySelector('[type="submit"]');
+  const formData = Object.fromEntries(new FormData(form));
+  errorNode.textContent = '';
+  button.disabled = true;
+  void (async () => {
+    try {
+      const response = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData)
+      });
+      const data = await readAuthResponse(response);
+      closeFeedback();
+      showToast(data.message || 'Feedback sent.');
+    } catch (error) {
+      errorNode.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  })();
+});
+
 $('#region-filter').addEventListener('change', () => { renderMetrics(); void loadHypeHistory(); });
 $('#sport-filter').addEventListener('change', () => { renderMetrics(); renderEvents(); void loadHypeHistory(); });
 $('#period-filter').addEventListener('change', renderMetrics);
@@ -278,11 +463,23 @@ $('#reset-filters').addEventListener('click', () => {
   document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All fixtures'));
   activeTab='All fixtures'; render(); void loadHypeHistory(); showToast('Filters reset to the global 24-hour view.');
 });
-$('#export-button').addEventListener('click', () => {
+function closeExportConfirm() {
+  $('#export-backdrop').hidden = true;
+}
+
+function exportEventReport() {
   const rows = [['Event','Sport','Region','Start (UTC)','Attention index','Momentum','Status'], ...snapshot.events.map((event)=>[event.event,event.sport,event.region,event.time,event.attention,event.change,event.status])];
   const csv = rows.map((row)=>row.map((cell)=>`"${String(cell).replaceAll('"','""')}"`).join(',')).join('\n');
-  const link=document.createElement('a'); link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); link.download='arenascope-event-radar.csv'; link.click(); URL.revokeObjectURL(link.href); showToast('Event report downloaded as CSV.');
-});
+  const link=document.createElement('a'); link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'})); link.download='arenascope-event-radar.csv'; link.click(); URL.revokeObjectURL(link.href);
+  closeExportConfirm();
+  showToast('Event report downloaded as CSV.');
+}
+
+$('#export-button').addEventListener('click', () => { $('#export-backdrop').hidden = false; setTimeout(() => $('#export-confirm').focus(), 0); });
+$('#export-close').addEventListener('click', closeExportConfirm);
+$('#export-cancel').addEventListener('click', closeExportConfirm);
+$('#export-confirm').addEventListener('click', exportEventReport);
+$('#export-backdrop').addEventListener('click', (event) => { if (event.target === $('#export-backdrop')) closeExportConfirm(); });
 $('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); void loadHypeIndex(); void loadHypeHistory(); });
 $('#region-list').addEventListener('click',(event)=>{
   const chip=event.target.closest('[data-country-code]');
@@ -309,12 +506,40 @@ $('#region-view').addEventListener('click',()=>showToast('Select a highlighted G
 document.querySelectorAll('.nav-item').forEach((item)=>item.addEventListener('click',()=>{
   document.querySelectorAll('.nav-item').forEach((nav)=>nav.classList.remove('active')); item.classList.add('active');
 }));
-$('#current-date').textContent = new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'2-digit',month:'long',year:'numeric'}).format(new Date()).toUpperCase();
 
 render();
-loadCalendar();
-loadNewsSignals();
-loadOddsMovements();
-loadHypeIndex();
-loadHypeHistory();
-fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); const badge=$('.live-state'); badge.innerHTML=`<i></i> ${data.source==='mongodb'?'MONGODB':'DEMO DATA'}`; } }).catch(()=>showToast('Showing cached demo data.'));
+void loadCurrentUser();
+fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); } }).catch(()=>showToast('Showing cached demo data.'));
+
+async function bootstrapRealData(attempt = 0) {
+  try {
+    const response = await fetch('/api/health');
+    if (response.ok) {
+      const health = await response.json();
+      if (health.database === 'connected' || health.database === 'not_configured') {
+        await Promise.all([
+          loadCalendar(),
+          loadNewsSignals(),
+          loadOddsMovements(),
+          loadHypeIndex(),
+          loadHypeHistory()
+        ]);
+        return;
+      }
+    }
+  } catch {
+  }
+  if (attempt < 30) {
+    setTimeout(() => { void bootstrapRealData(attempt + 1); }, 1000);
+  } else {
+    await Promise.all([
+      loadCalendar(),
+      loadNewsSignals(),
+      loadOddsMovements(),
+      loadHypeIndex(),
+      loadHypeHistory()
+    ]);
+  }
+}
+
+void bootstrapRealData();
