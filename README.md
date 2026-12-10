@@ -4,6 +4,10 @@
 
 > **Note:** The pre-match hype score is an experimental index built from available public news and odds signals. Public sources do not expose private operator deposits, wagers, revenue, or individual user behavior; the score is not a forecast of registrations or deposits.
 
+[Live demo](https://arenascope.onrender.com/)
+
+![alt text](image.png)
+
 **What tasks does the application address, and what are its data sources?**
 
 - Sports calendar and event-related hype — Sources: ESPN (unofficial API), TheSportsDB, API-Football, BallDontLie. These provide match schedules, team rosters, injury reports, and results, enabling the creation of a "heat map" of anticipated traffic peaks and load levels by day and hour.
