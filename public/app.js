@@ -602,7 +602,10 @@ function selectCountry(code) {
   void loadHypeHistory();
   showToast(calendarEvents === null ? `${name}: ${country.status === 'upcoming' ? 'upcoming' : 'live'} competitions · attention ${country.value}/100.` : `${name}: ${fixtures.length} upcoming fixture${fixtures.length === 1 ? '' : 's'} in the calendar.`);
 }
-$('#region-view').addEventListener('click',()=>showToast('Select a highlighted GEO to inspect its competition status.'));
+const regionViewButton = $('#region-view');
+if (regionViewButton) {
+  regionViewButton.addEventListener('click',()=>showToast('Select a highlighted GEO to inspect its competition status.'));
+}
 document.querySelectorAll('.nav-item').forEach((item)=>item.addEventListener('click',()=>{
   document.querySelectorAll('.nav-item').forEach((nav)=>nav.classList.remove('active')); item.classList.add('active');
 }));
@@ -613,33 +616,26 @@ void loadCurrentUser();
 fetch('/api/snapshot').then((response)=>{if(!response.ok) throw new Error('Snapshot unavailable'); return response.json();}).then((data)=>{if(data.metrics?.length) { snapshot=data; render(); } }).catch(()=>showToast('Showing cached demo data.'));
 
 async function bootstrapRealData(attempt = 0) {
-  try {
-    const response = await fetch('/api/health');
-    if (response.ok) {
-      const health = await response.json();
-      if (health.database === 'connected' || health.database === 'not_configured') {
-        await Promise.all([
-          loadCalendar(),
-          loadNewsSignals(),
-          loadOddsMovements(),
-          loadHypeIndex(),
-          loadHypeHistory()
-        ]);
-        return;
-      }
-    }
-  } catch {
-  }
+  await Promise.all([
+    loadCalendar(),
+    loadNewsSignals(),
+    loadOddsMovements(),
+    loadHypeIndex(),
+    loadHypeHistory()
+  ]);
+
   if (attempt < 30) {
-    setTimeout(() => { void bootstrapRealData(attempt + 1); }, 1000);
-  } else {
-    await Promise.all([
-      loadCalendar(),
-      loadNewsSignals(),
-      loadOddsMovements(),
-      loadHypeIndex(),
-      loadHypeHistory()
-    ]);
+    try {
+      const response = await fetch('/api/health');
+      if (response.ok) {
+        const health = await response.json();
+        if (health.database === 'connecting' || health.database === 'disconnected') {
+          setTimeout(() => { void bootstrapRealData(attempt + 1); }, 1000);
+        }
+      }
+    } catch {
+      setTimeout(() => { void bootstrapRealData(attempt + 1); }, 1000);
+    }
   }
 }
 
