@@ -6,7 +6,7 @@ ArenaScope is an MVP dashboard for sports calendars and market attention intelli
 
 ## Run locally
 
-Requirements: Node.js 20.19 or newer and npm.
+Requirements: Node.js 26 or newer and npm.
 
 ```bash
 npm install
@@ -25,6 +25,10 @@ Use the same variable names in the correct environment; do not commit real crede
 | `THE_ODDS_API_KEY` | Required to run the odds worker | Required repository **secret** for the odds workflow | Not needed; odds are read from MongoDB |
 | `THESPORTSDB_LEAGUE_IDS` | Optional; defaults to `4328,4335,4331,4387` | Optional repository **variable** to override the workflow default | Not needed; Render does not run the calendar worker |
 | `PORT` | Optional; defaults to `3000` | Not needed | Assigned by Render automatically |
+| `MAILJET_API_KEY` / `MAILJET_SECRET_KEY` | Required for account verification emails | Not needed | Required for sign-up verification emails |
+| `MAILJET_FROM_EMAIL` / `MAILJET_FROM_NAME` | Required by Mailjet account verification emails | Not needed | Required sender settings |
+| `CONTACT_NOTIFICATION_EMAIL` | Required recipient for verified-user and feedback notifications | Not needed | Required recipient for verified-user and feedback notifications |
+| `APP_URL` | Optional public app URL used in verification links | Not needed | Required public URL, for example `https://your-app.onrender.com` |
 
 In GitHub, configure these under **Settings → Secrets and variables → Actions**. Use **Secrets** for `MONGODB_URI` and **Variables** for `THESPORTSDB_LEAGUE_IDS`. If that GitHub variable already exists, it overrides the workflow's default league list. The holiday workflow uses the same MongoDB secret and derives holiday GEOs from the countries in the stored fixtures, so it needs no separate country variable.
 
@@ -93,6 +97,28 @@ The worker selects an edition by fixture GEO (`en` for GB/US, `es` for ES, and `
 
 `GET /api/hype-history` aggregates saved daily event scores into a timeline. It accepts `days` (1–90), `region`, and `sport`; the dashboard chart defaults to the last 30 days and supports 7/30/90-day ranges. Points with no usable source values are omitted, and each point reports fixture and full-signal coverage.
 
+## User registration and sessions
+
+The top-right **Profile** control shows a silhouette for a guest and the first letter of the user's name after sign-in. Guests can open sign-up or sign-in dialogs:
+
+- Sign-up requires name, email, password, and password confirmation.
+- Passwords are hashed with PBKDF2 and a per-user random salt before being stored in MongoDB.
+- A 24-hour verification token is stored with the account and sent through Mailjet.
+- The user must open the verification link before the account can sign in.
+- After verification, `CONTACT_NOTIFICATION_EMAIL` receives a notification containing the user's name and email.
+- Sign-in creates a 30-day HttpOnly session cookie stored by a hash in MongoDB.
+- Authenticated users can edit their name, change their password, or sign out.
+
+The account model is stored in the `users` collection and session records in `auth_sessions`. The API exposes `POST /api/auth/signup`, `POST /api/auth/signin`, `GET /api/auth/verify?token=...`, `GET /api/auth/me`, `POST /api/auth/signout`, `PUT /api/auth/profile`, and `PUT /api/auth/password`.
+
+Configure `MAILJET_API_KEY`, `MAILJET_SECRET_KEY`, `MAILJET_FROM_EMAIL`, `MAILJET_FROM_NAME`, `CONTACT_NOTIFICATION_EMAIL`, and `APP_URL` before enabling account verification. Verification links use `APP_URL`; account and feedback features require a reachable MongoDB database.
+
+## Feedback
+
+The sidebar **Feedback** button opens a modal containing an email field and message text. Signed-in users have their verified account email inserted automatically and cannot change it in the form. Guests must enter a valid email address.
+
+Feedback is sent through the Mailjet REST API to `CONTACT_NOTIFICATION_EMAIL`. The sender's email is included as `ReplyTo`, allowing the contact address to respond directly. The API validates email and message length and exposes `POST /api/feedback`.
+
 ## Known data-source limitations
 
 | Source | Limitation |
@@ -111,7 +137,7 @@ These are public attention and calendar signals; they do not represent operator 
 2. In Render, choose **New → Blueprint** and connect the repository.
 3. Render reads `render.yaml`, installs dependencies, and starts the web service. Add the real `MONGODB_URI` in the Render environment settings; `.env` is local and is excluded from Git.
 
-The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, `GET /api/events` for calendar fixtures, `GET /api/news-signals` for GDELT aggregates, `GET /api/odds-movements` for odds snapshots, `GET /api/hype-index` for per-event scores, and `GET /api/hype-history` for the historical chart. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint. Keep `THE_ODDS_API_KEY` in GitHub Actions only; the Render API reads stored snapshots from MongoDB and does not call The Odds API.
+The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for the dashboard snapshot, `GET /api/events` for calendar fixtures, `GET /api/news-signals` for GDELT aggregates, `GET /api/odds-movements` for odds snapshots, `GET /api/hype-index` for per-event scores, `GET /api/hype-history` for the historical chart, and the account and feedback endpoints described above. On first connection it seeds the `dashboard_snapshots` collection with the demo snapshot; later requests read that saved document. Set `MONGODB_URI` in Render's environment settings after deploying the Blueprint. Keep `THE_ODDS_API_KEY` in GitHub Actions only; the Render API reads stored snapshots from MongoDB and does not call The Odds API.
 
 ## MVP interactions
 
@@ -119,7 +145,9 @@ The service exposes `GET /api/health` for health checks, `GET /api/snapshot` for
 - Search fixtures and filter them by sport and league.
 - View GDELT news-coverage counts, Wikipedia pageview interest, and bookmaker odds movement for upcoming fixtures.
 - Compare the available public-signal components behind the experimental pre-match hype score.
-- Export the event radar to CSV.
+- Export the event radar to CSV after confirmation in the export dialog.
+- Register, verify, and manage a user profile.
+- Send feedback by email; signed-in users' email addresses are filled automatically.
 - View regional attention and public data-source status.
 - Explore a world map of country-level GEOs marked for ongoing and upcoming competitions.
 
