@@ -22,6 +22,8 @@ body{background:var(--bg);color:var(--text)}.sidebar{background:#fff;border-colo
 @media(max-width:620px){.dashboard-bottom-grid{gap:10px}.dashboard-bottom-grid .world-map-wrap{height:190px}}
 .table-scroll table{min-width:1040px}
 .map-country.selected{stroke:#173f65;stroke-width:3}.country-chip span{color:#8b9caf;font-size:7px}
+.landmasses path{fill:#e9eff4;stroke:#dbe4ec;stroke-width:1.1;stroke-linejoin:round}
+.world-country-paths path{fill:#edf1f5;stroke:#d6dee7;stroke-width:.7;vector-effect:non-scaling-stroke}
 
 .profile-button{display:flex;align-items:center;gap:7px;border:0;background:none;padding:0;cursor:pointer;color:var(--text)}
 .profile-avatar{width:27px;height:27px;display:grid;place-items:center;border:1px solid #c5d1de;border-radius:50%;background:#edf4fa;color:#71869c;font-size:20px;line-height:1}
