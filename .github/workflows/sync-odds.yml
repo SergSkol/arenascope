@@ -22,4 +22,4 @@ jobs:
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
-          THESPORTSDB_LEAGUE_IDS: ${{ vars.THESPORTSDB_LEAGUE_IDS || '4328,4335,4331,4387' }}
+          THESPORTSDB_LEAGUE_IDS: ${{ vars.THESPORTSDB_LEAGUE_IDS || secrets.THESPORTSDB_LEAGUE_IDS || '4328,4335,4331,4387' }}
