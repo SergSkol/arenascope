@@ -5,9 +5,14 @@ on:
   schedule:
     - cron: '47 */6 * * *'
 
+concurrency:
+  group: arenascope-gdelt-news
+  cancel-in-progress: false
+
 jobs:
   sync-news:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
