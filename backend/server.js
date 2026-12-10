@@ -21,6 +21,7 @@ const contentTypes = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.geojson': 'application/geo+json; charset=utf-8',
   '.svg': 'image/svg+xml'
 };
 
@@ -585,8 +586,9 @@ async function getHypeHistory(url, response) {
   }
   const region = url.searchParams.get('region') || 'Global';
   const regionCountries = { Europe: ['DE', 'ES'], 'North America': ['US'], 'United Kingdom': ['GB'] };
-  if (region !== 'Global' && !regionCountries[region]) {
-    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'region is not supported' }));
+  const isCountryCode = /^[A-Z]{2}$/.test(region);
+  if (region !== 'Global' && !isCountryCode && !regionCountries[region]) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'region must be Global or an ISO-2 country code' }));
     return;
   }
   if (mongoState !== 'connected') {
@@ -597,7 +599,7 @@ async function getHypeHistory(url, response) {
     const now = new Date();
     const startAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days + 1));
     const endAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
-    const countries = regionCountries[region];
+    const countries = isCountryCode ? [region] : regionCountries[region];
     const commonFilter = {};
     if (sport) commonFilter.sport = new RegExp(`^${sport.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
     if (countries) commonFilter.countryCode = { $in: countries };
