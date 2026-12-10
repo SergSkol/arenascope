@@ -584,6 +584,11 @@ async function getHypeHistory(url, response) {
     response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'sport must be 40 characters or fewer' }));
     return;
   }
+  const league = url.searchParams.get('league')?.trim();
+  if (league && (league.length > 100 || /[<>]/.test(league))) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'league must be 100 characters or fewer' }));
+    return;
+  }
   const region = url.searchParams.get('region') || 'Global';
   const regionCountries = { Europe: ['DE', 'ES'], 'North America': ['US'], 'United Kingdom': ['GB'] };
   const isCountryCode = /^[A-Z]{2}$/.test(region);
@@ -602,6 +607,7 @@ async function getHypeHistory(url, response) {
     const countries = isCountryCode ? [region] : regionCountries[region];
     const commonFilter = {};
     if (sport) commonFilter.sport = new RegExp(`^${sport.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    if (league) commonFilter.league = league;
     if (countries) commonFilter.countryCode = { $in: countries };
     const [news, audience, odds] = await Promise.all([
       NewsSignal.find({ source: 'gdelt', signalDate: { $gte: startAt, $lt: endAt }, ...commonFilter })
