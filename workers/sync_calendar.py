@@ -75,7 +75,7 @@ def parse_start(event: dict) -> datetime | None:
         return None
 
 
-def normalize(event: dict, league_id: str, fetched_at: datetime) -> dict | None:
+def normalize(event: dict, league_id: str, fetched_at: datetime, fallback_badge: str | None = None) -> dict | None:
     event_id = event.get("idEvent")
     start_at = parse_start(event)
     if not event_id or not start_at:
@@ -89,6 +89,12 @@ def normalize(event: dict, league_id: str, fetched_at: datetime) -> dict | None:
 
     country = event.get("strCountry") or None
     source_sport = event.get("strSport") or "Unknown"
+    league_badge = (
+        event.get("strLeagueBadge")
+        or event.get("strLeagueLogo")
+        or event.get("strBadge")
+        or fallback_badge
+    )
     return {
         "source": "thesportsdb",
         "sourceEventId": str(event_id),
@@ -96,6 +102,7 @@ def normalize(event: dict, league_id: str, fetched_at: datetime) -> dict | None:
         "sport": "Football" if source_sport.casefold() == "soccer" else source_sport,
         "league": event.get("strLeague") or "Unknown league",
         "leagueId": str(event.get("idLeague") or league_id),
+        "leagueBadge": league_badge,
         "country": country,
         "countryCode": COUNTRY_CODES.get(country.casefold()) if country else None,
         "homeTeam": home,
@@ -128,6 +135,20 @@ def fetch_league(league_id: str, api_key: str) -> list[dict]:
     return []
 
 
+def fetch_league_badge(league_id: str, api_key: str) -> str | None:
+    url = f"{API_ROOT}/{quote(api_key, safe='')}/lookupleague.php?id={quote(league_id, safe='')}"
+    try:
+        request = Request(url, headers={"Accept": "application/json", "User-Agent": "ArenaScope/0.1 calendar-ingestion"})
+        with urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            payload = json.loads(response.read())
+        league = (payload.get("leagues") or [None])[0]
+        if not league:
+            return None
+        return league.get("strBadge") or league.get("strLogo") or None
+    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
+        return None
+
+
 def main() -> int:
     load_local_env()
     mongo_uri = os.getenv("MONGODB_URI")
@@ -147,7 +168,8 @@ def main() -> int:
     for league_id in league_ids:
         try:
             events = fetch_league(league_id, api_key)
-            records.extend(record for event in events if (record := normalize(event, league_id, fetched_at)))
+            league_badge = fetch_league_badge(league_id, api_key)
+            records.extend(record for event in events if (record := normalize(event, league_id, fetched_at, league_badge)))
             log("info", "Fetched league fixtures", league_id=league_id, received=len(events))
         except Exception as error:  # Keep a partial batch if one league is unavailable.
             failed_leagues.append(league_id)
