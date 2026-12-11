@@ -34,6 +34,9 @@ body{background:var(--bg);color:var(--text)}.sidebar{background:#fff;border-colo
 .event-name-button{color:#405873;font-size:10px;font-weight:700}
 .event-league-button{color:#71839a;font-size:8px;margin-top:3px}
 .event-name-button:hover,.event-league-button:hover{color:#2468a8;text-decoration:underline}
+.league-cell{display:flex;align-items:center;gap:7px}
+.league-badge{width:22px;height:22px;object-fit:contain}
+.league-badge-placeholder{width:22px;height:22px;display:grid;place-items:center;border:1px solid #dce5ed;border-radius:50%;color:#8da5bc;font-size:8px}
 @media (max-width:1180px){
   .filter-bar{height:auto;min-height:56px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding-block:9px;row-gap:8px;column-gap:8px}
   .filter-caption{grid-column:1/-1;width:auto}
