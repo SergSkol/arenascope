@@ -19,7 +19,7 @@ from pymongo import MongoClient, UpdateOne
 
 API_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 HTTP_TIMEOUT = 30
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 3
 MIN_REQUEST_INTERVAL = 45
 LOOKAHEAD_DAYS = 30
 RETENTION_DAYS = 90
@@ -29,6 +29,14 @@ GDELT_SOURCE_COUNTRY_CODES = {
     "JP": "JA", "NL": "NL", "PT": "PO", "TR": "TU", "MX": "MX",
 }
 last_request_started = 0.0
+
+
+class GDELTThrottled(Exception):
+    pass
+
+
+class GDELTUnavailable(Exception):
+    pass
 
 
 def log(level: str, message: str, **fields: object) -> None:
@@ -72,7 +80,7 @@ def retry_delay(error: HTTPError, attempt: int) -> float:
                 retry_after_seconds = max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
             except (TypeError, ValueError):
                 pass
-    backoff = min(900.0, 60.0 * (2 ** (attempt - 1)))
+    backoff = min(180.0, 30.0 * (2 ** (attempt - 1)))
     return max(retry_after_seconds, backoff)
 
 
@@ -117,6 +125,8 @@ def fetch_article_count(query: str) -> int:
         try:
             with urlopen(request, timeout=HTTP_TIMEOUT) as response:
                 payload = json.loads(response.read())
+            if not isinstance(payload, dict):
+                raise ValueError("GDELT returned an unexpected JSON payload")
             timeline = payload.get("timeline")
             if not isinstance(timeline, list):
                 raise ValueError("GDELT returned no timeline data")
@@ -127,14 +137,23 @@ def fetch_article_count(query: str) -> int:
                 if isinstance(point, dict)
             )
         except HTTPError as error:
-            if error.code not in (429, 500, 502, 503, 504) or attempt == MAX_ATTEMPTS:
+            if error.code not in (429, 500, 502, 503, 504):
                 raise
+            if attempt == MAX_ATTEMPTS:
+                if error.code == 429:
+                    raise GDELTThrottled("GDELT rate limit persisted after retries") from error
+                raise GDELTUnavailable(f"GDELT returned HTTP {error.code} after retries") from error
             delay = retry_delay(error, attempt)
             log("warn", "GDELT request throttled; retrying", status=error.code, attempt=attempt, delay_seconds=round(delay))
             time.sleep(delay)
-        except (URLError, TimeoutError, json.JSONDecodeError):
+        except json.JSONDecodeError as error:
             if attempt == MAX_ATTEMPTS:
-                raise
+                raise GDELTUnavailable("GDELT returned a non-JSON response") from error
+            log("warn", "GDELT returned invalid JSON; retrying", attempt=attempt)
+            time.sleep(2 ** attempt)
+        except (URLError, TimeoutError, ValueError) as error:
+            if attempt == MAX_ATTEMPTS:
+                raise GDELTUnavailable(str(error)) from error
             time.sleep(2 ** attempt)
     return 0
 
@@ -179,6 +198,7 @@ def main() -> int:
     }
     failed_events: list[str] = []
     throttled_events: list[str] = []
+    deferred_events: list[str] = []
     skipped_events = 0
 
     try:
@@ -267,9 +287,12 @@ def main() -> int:
                     log("info", "Aggregated fixture news coverage", event_id=event_id, country_code=record["countryCode"], article_count=article_count, source_country=source_country_code)
                 except Exception as error:
                     failed_events.append(event_id)
-                    if isinstance(error, HTTPError) and error.code == 429:
+                    if isinstance(error, GDELTThrottled):
                         throttled_events.append(event_id)
                         log("warn", "GDELT remains throttled; deferring fixture", event_id=event_id)
+                    elif isinstance(error, GDELTUnavailable):
+                        deferred_events.append(event_id)
+                        log("warn", "GDELT unavailable; deferring fixture", event_id=event_id, detail=str(error))
                     else:
                         log("error", "GDELT query failed", event_id=event_id, error=type(error).__name__, detail=str(error)[:180])
                     break
@@ -287,8 +310,9 @@ def main() -> int:
 
     if skipped_events:
         log("warn", "Some fixtures lacked a supported GEO or team names", skipped=skipped_events)
-    if throttled_events and not [event_id for event_id in failed_events if event_id not in throttled_events]:
-        log("info", "GDELT sync deferred due to upstream throttling", deferred_events=throttled_events)
+    upstream_deferred = throttled_events + deferred_events
+    if upstream_deferred and not [event_id for event_id in failed_events if event_id not in upstream_deferred]:
+        log("info", "GDELT sync deferred due to upstream availability", deferred_events=upstream_deferred)
         return 0
     if failed_events:
         log("warn", "News sync completed with partial failures", failed_events=failed_events)
