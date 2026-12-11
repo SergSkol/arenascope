@@ -7,6 +7,7 @@ const calendarEventSchema = new mongoose.Schema({
   sport: { type: String, required: true },
   league: { type: String, required: true },
   leagueId: { type: String, required: true },
+  leagueBadge: { type: String, default: null },
   country: { type: String, default: null },
   countryCode: { type: String, default: null },
   homeTeam: { type: String, default: null },

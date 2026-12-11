@@ -316,6 +316,36 @@ async function renderDynamicMapCountries(regions, selectedCode) {
 }
 
 
+function getSportIcon(sport) {
+  const icons = {
+    football: '⚽',
+    soccer: '⚽',
+    basketball: '🏀',
+    tennis: '🎾',
+    'ice hockey': '🏒',
+    hockey: '🏒',
+    baseball: '⚾',
+    'american football': '🏈',
+    rugby: '🏉',
+    cricket: '🏏',
+    golf: '⛳',
+    boxing: '🥊',
+    fighting: '🥊',
+    mma: '🥊',
+    volleyball: '🏐',
+    esports: '🎮',
+    motorsport: '🏁',
+    racing: '🏁'
+  };
+  return icons[String(sport || '').trim().toLowerCase()] || '◉';
+}
+
+function getLeagueBadgeUrl(value) {
+  if (typeof value !== 'string') return '';
+  const url = value.trim();
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
 function renderEvents() {
   const sport = $('#sport-filter').value;
   const region = $('#region-filter').value;
@@ -361,7 +391,9 @@ function renderEvents() {
     const hypeCell = hype?.score === null || hype?.score === undefined
       ? `<span class="hype-waiting" title="${hypeIndexSource === 'mongodb' ? `${newsPart}; ${wikiPart}; ${oddsPart}` : 'Hype index unavailable'}">Waiting</span>`
       : `<span class="hype-score ${hype.status === 'partial' ? 'partial' : ''}" title="${esc(`Experimental public-signal proxy · ${newsPart} · ${wikiPart} · ${oddsPart} · ${hype.coverage.available}/${hype.coverage.total} signals available`)}">${hype.score}<small>${hype.coverage.available}/${hype.coverage.total}</small></span>`;
-    return `<tr><td><div class="event-cell"><span class="event-icon">${event.sport === 'Football' || event.sport === 'Soccer' ? '⚽' : '◉'}</span><span class="event-copy"><button class="event-name-button" type="button" data-league="${esc(event.league || '')}" title="Filter by ${esc(event.league || 'this league')}">${esc(event.eventName || 'Fixture')}</button><button class="event-league-button" type="button" data-league="${esc(event.league || '')}" title="Filter by ${esc(event.league || 'this league')}">${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</button></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${esc(event.league || '—')}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td class="odds-cell">${oddsCell}</td><td class="hype-cell">${hypeCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
+    const badgeUrl = getLeagueBadgeUrl(event.leagueBadge);
+    const leagueCell = `<span class="league-cell">${badgeUrl ? `<img class="league-badge" src="${esc(badgeUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true">` : '<span class="league-badge-placeholder" aria-hidden="true">◆</span>'}<span>${esc(event.league || '—')}</span></span>`;
+    return `<tr><td><div class="event-cell"><span class="event-icon">${getSportIcon(event.sport)}</span><span class="event-copy"><button class="event-name-button" type="button" data-league="${esc(event.league || '')}" title="Filter by ${esc(event.league || 'this league')}">${esc(event.eventName || 'Fixture')}</button><button class="event-league-button" type="button" data-league="${esc(event.league || '')}" title="Filter by ${esc(event.league || 'this league')}">${esc(event.homeTeam && event.awayTeam ? `${event.homeTeam} vs. ${event.awayTeam}` : event.league || '')}</button></span></div></td><td class="region-cell">${esc(event.sport || '—')}</td><td>${leagueCell}</td><td class="region-cell">${esc(event.country || '—')}</td><td class="time-cell">${esc(startText)} <span>UTC</span></td><td class="calendar-marker-cell">${dayTags || '<span class="regular-day">Regular day</span>'}</td><td class="news-cell">${newsCell}</td><td class="odds-cell">${oddsCell}</td><td class="hype-cell">${hypeCell}</td><td><span class="event-status">${esc(status)}</span></td></tr>`;
   });
   $('#event-rows').innerHTML = rows.length ? rows.join('') : `<tr><td class="empty-row" colspan="10">${calendarSource === 'loading' ? 'Loading fixtures…' : 'No fixtures found. Run the calendar sync to load upcoming matches.'}</td></tr>`;
   if (showAllEvents) {
