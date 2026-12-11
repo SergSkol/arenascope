@@ -55,6 +55,9 @@ Use the same variable names in the correct environment; do not commit real crede
 
 In GitHub, configure these under **Settings → Secrets and variables → Actions**. Use **Secrets** for `MONGODB_URI` and **Variables** for `THESPORTSDB_LEAGUE_IDS`. If that GitHub variable already exists, it overrides the workflow's default league list. The holiday workflow uses the same MongoDB secret and derives holiday GEOs from the countries in the stored fixtures, so it needs no separate country variable.
 
+> **Note:** There are all leagues IDs from https://www.thesportsdb.com/sport/leagues:
+THESPORTSDB_LEAGUE_IDS=4517,4334,4337,4338,4346,4351,4356,4621,4406,4429,5730,5713,5722,5724,5725,5726,5727,5728,5729,5723,4414,4551,4430,4416,4415,4446,4371,4373,4393,4407,4370,4489,4934,4931,4925,5346,4419,4553,4425,5329,4426,4762,4760,4493,4445,4495,4709,4492,5379,5430,4559,4530,5425,5426,5631,4528,4715,5312,4463,4461,4460,4408,5020,4546,4549,4831,4591,4830,4994,5282,5007
+
 Create an API key at [The Odds API](https://the-odds-api.com/) and add it in GitHub as a repository **secret** named `THE_ODDS_API_KEY`; do not commit the key. For local worker runs, put it in `.env`.
 
 ## Sports calendar
