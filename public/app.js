@@ -693,16 +693,8 @@ function closeFeedback() {
 $('#profile-button').addEventListener('click', () => openAuth('menu'));
 $('#feedback-button').addEventListener('click', openFeedback);
 $('#feedback-close').addEventListener('click', closeFeedback);
-$('#feedback-backdrop').addEventListener('click', (event) => {
-  if (event.target === $('#feedback-backdrop')) closeFeedback();
-});
 $('#auth-close').addEventListener('click', closeAuth);
-$('#auth-backdrop').addEventListener('click', (event) => {
-  if (event.target === $('#auth-backdrop')) closeAuth();
-});
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !$('#auth-backdrop').hidden) closeAuth();
-  if (event.key === 'Escape' && !$('#feedback-backdrop').hidden) closeFeedback();
   if (event.key === 'Escape' && !$('#export-backdrop').hidden) closeExportConfirm();
   if (event.key === 'Escape' && !$('#metric-help-backdrop').hidden) closeMetricHelp();
 });
