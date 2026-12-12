@@ -50,6 +50,29 @@ function getTimeWindowDays(period) {
   return 1;
 }
 
+function fixtureDurationMs(sport) {
+  const normalized = String(sport || '').trim().toLowerCase();
+  if (normalized === 'football' || normalized === 'soccer') return 150 * 60_000;
+  if (normalized === 'basketball') return 180 * 60_000;
+  if (normalized === 'baseball') return 210 * 60_000;
+  if (normalized === 'ice hockey' || normalized === 'hockey') return 180 * 60_000;
+  if (normalized === 'tennis' || normalized === 'fighting' || normalized === 'mma' || normalized === 'boxing') return 300 * 60_000;
+  return 180 * 60_000;
+}
+
+function getFixtureStatus(event, now = Date.now()) {
+  const storedStatus = String(event.status || '').trim().toLowerCase();
+  if (storedStatus === 'finished' || storedStatus === 'completed') return 'finished';
+  if (storedStatus === 'cancelled') return 'cancelled';
+  if (storedStatus === 'ongoing' || storedStatus === 'live') return 'ongoing';
+
+  const start = new Date(event.startAt).getTime();
+  if (!Number.isFinite(start)) return 'scheduled';
+  if (now < start) return 'scheduled';
+  if (now <= start + fixtureDurationMs(event.sport)) return 'ongoing';
+  return 'finished';
+}
+
 function applyTimeWindow(events, period) {
   const now = Date.now();
   const windowStart = now - getTimeWindowDays(period) * 86_400_000;
@@ -228,7 +251,7 @@ function renderChart() {
 function renderRegions() {
   const selected = $('#region-list').dataset.selected;
   const regionFilter = $('#region-filter').value;
-  const regions = calendarEvents === null ? [] : [...new Map(calendarEvents.filter((event) => event.countryCode && (regionFilter === 'Global' || event.countryCode === regionFilter)).map((event) => [event.countryCode, { code:event.countryCode, name:event.country || event.countryCode, status:event.status === 'live' ? 'live' : 'upcoming' }])).values()];
+  const regions = calendarEvents === null ? [] : [...new Map(calendarEvents.filter((event) => event.countryCode && (regionFilter === 'Global' || event.countryCode === regionFilter)).map((event) => [event.countryCode, { code:event.countryCode, name:event.country || event.countryCode, status:getFixtureStatus(event) === 'ongoing' ? 'live' : 'upcoming' }])).values()];
   const allGeoButton = regionFilter !== 'Global'
     ? '<button class="country-chip all-geos-chip" data-country-code="Global" type="button"><i></i>All GEOs<span>Reset</span></button>'
     : '';
@@ -374,7 +397,7 @@ function renderEvents() {
   const rows = visibleEvents.map((event) => {
     const start = new Date(event.startAt);
     const startText = Number.isNaN(start.getTime()) ? '—' : new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'UTC'}).format(start);
-    const status = (event.status || 'scheduled').toUpperCase();
+    const status = getFixtureStatus(event).toUpperCase();
     const markers = event.calendarMarkers || { weekend:new Date(`${event.localDate || event.startAt.slice(0,10)}T00:00:00Z`).getUTCDay()%6===0, holidays:[] };
     const dayTags = [markers.weekend ? '<span class="day-tag weekend">Weekend</span>' : '', ...(markers.holidays || []).map((holiday) => `<span class="day-tag holiday" title="${esc(holiday.localName || holiday.name)}">Holiday: ${esc(holiday.name)}</span>`)].filter(Boolean).join(' ');
     const newsSignal = newsByEvent.get(event.sourceEventId);
@@ -897,7 +920,7 @@ function exportEventReport() {
       event.country || '',
       event.countryCode || '',
       Number.isNaN(start.getTime()) ? '' : start.toISOString(),
-      event.status || 'scheduled',
+      getFixtureStatus(event),
       news?.articleCount ?? '',
       odds ? Number(odds.medianChangePercent).toFixed(2) : '',
       odds?.outcome || '',

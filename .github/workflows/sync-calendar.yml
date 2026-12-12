@@ -21,4 +21,5 @@ jobs:
         run: python workers/sync_calendar.py
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          THESPORTSDB_API_KEY: ${{ secrets.THESPORTSDB_API_KEY || '123' }}
           THESPORTSDB_LEAGUE_IDS: ${{ vars.THESPORTSDB_LEAGUE_IDS || secrets.THESPORTSDB_LEAGUE_IDS || '4328,4335,4331,4387' }}
