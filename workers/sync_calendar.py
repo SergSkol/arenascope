@@ -18,8 +18,9 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 API_ROOT = "https://www.thesportsdb.com/api/v1/json"
 HTTP_TIMEOUT = 15
-MAX_ATTEMPTS = 3
-REQUEST_INTERVAL_SECONDS = 0.25
+MAX_ATTEMPTS = 5
+REQUEST_INTERVAL_SECONDS = 1.25
+RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
 COUNTRY_CODES = {
     "england": "GB", "scotland": "GB", "wales": "GB", "united states": "US",
     "usa": "US", "canada": "CA", "spain": "ES", "germany": "DE", "france": "FR",
@@ -133,13 +134,21 @@ def fetch_league(league_id: str, api_key: str) -> list[dict]:
                 payload = json.loads(response.read())
             return payload.get("events") or []
         except HTTPError as error:
-            if error.code not in (429, 500, 502, 503, 504) or attempt == MAX_ATTEMPTS:
+            if error.code not in RETRYABLE_HTTP_STATUS or attempt == MAX_ATTEMPTS:
                 raise RuntimeError(f"HTTP {error.code}: {error.reason}") from error
-            time.sleep(2 ** (attempt - 1))
+            retry_after = error.headers.get("Retry-After") if error.headers else None
+            try:
+                retry_delay = float(retry_after) if retry_after else 2 ** attempt
+            except (TypeError, ValueError):
+                retry_delay = 2 ** attempt
+            log("warn", "League request throttled; retrying", league_id=league_id, status=error.code, attempt=attempt, delay_seconds=min(retry_delay, 60))
+            time.sleep(min(retry_delay, 60))
         except (URLError, TimeoutError, json.JSONDecodeError):
             if attempt == MAX_ATTEMPTS:
                 raise
-            time.sleep(2 ** (attempt - 1))
+            retry_delay = 2 ** attempt
+            log("warn", "League request failed; retrying", league_id=league_id, attempt=attempt, delay_seconds=min(retry_delay, 60))
+            time.sleep(min(retry_delay, 60))
     return []
 
 
@@ -147,7 +156,12 @@ def main() -> int:
     load_local_env()
     mongo_uri = os.getenv("MONGODB_URI")
     api_key = os.getenv("THESPORTSDB_API_KEY", "123")
-    league_ids = [value.strip() for value in os.getenv("THESPORTSDB_LEAGUE_IDS", "4328,4335,4331,4387").split(",") if value.strip()]
+    configured_ids = [
+        value.strip()
+        for value in os.getenv("THESPORTSDB_LEAGUE_IDS", "4328,4335,4331,4387").split(",")
+        if value.strip()
+    ]
+    league_ids = list(dict.fromkeys(configured_ids))
     if not mongo_uri:
         log("error", "MONGODB_URI is required")
         return 2
