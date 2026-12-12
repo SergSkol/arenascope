@@ -246,6 +246,31 @@ function parseCalendarDate(value, label) {
   return parsed;
 }
 
+function fixtureDurationMs(sport) {
+  const normalized = String(sport || '').trim().toLowerCase();
+  if (normalized === 'football' || normalized === 'soccer') return 150 * 60_000;
+  if (normalized === 'basketball') return 180 * 60_000;
+  if (normalized === 'baseball') return 210 * 60_000;
+  if (normalized === 'ice hockey' || normalized === 'hockey') return 180 * 60_000;
+  if (normalized === 'tennis' || normalized === 'fighting' || normalized === 'mma' || normalized === 'boxing') return 300 * 60_000;
+  return 180 * 60_000;
+}
+
+function getFixtureStatus(event, now = new Date()) {
+  const storedStatus = String(event.status || '').trim().toLowerCase();
+  if (storedStatus === 'finished' || storedStatus === 'completed' || storedStatus === 'cancelled') {
+    return storedStatus === 'cancelled' ? 'cancelled' : 'finished';
+  }
+  if (storedStatus === 'ongoing' || storedStatus === 'live') return 'ongoing';
+
+  const start = new Date(event.startAt);
+  if (Number.isNaN(start.getTime())) return 'scheduled';
+  const nowMs = now.getTime();
+  if (nowMs < start.getTime()) return 'scheduled';
+  if (nowMs <= start.getTime() + fixtureDurationMs(event.sport)) return 'ongoing';
+  return 'finished';
+}
+
 async function getCalendarEvents(url, response) {
   const limitValue = url.searchParams.get('limit') || '50';
   const limit = Number(limitValue);
@@ -273,7 +298,7 @@ async function getCalendarEvents(url, response) {
     return;
   }
 
-  const startAt = from || new Date();
+  const startAt = from || new Date(Date.now() - 6 * 60 * 60_000);
   const endAt = to ? new Date(to.getTime() + 86_400_000) : new Date(startAt.getTime() + 90 * 86_400_000);
   if (startAt >= endAt || endAt.getTime() - startAt.getTime() > 90 * 86_400_000) {
     response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'date range must be ordered and no longer than 90 days' }));
@@ -315,7 +340,12 @@ async function getCalendarEvents(url, response) {
     const events = storedEvents.map((event) => {
       const localDate = event.localDate || event.startAt.toISOString().slice(0, 10);
       const day = new Date(`${localDate}T00:00:00.000Z`).getUTCDay();
-      return { ...event, localDate, calendarMarkers: { weekend: day === 0 || day === 6, holidays: holidaysByDate.get(`${event.countryCode}:${localDate}`) || [] } };
+      return {
+        ...event,
+        localDate,
+        status: getFixtureStatus(event),
+        calendarMarkers: { weekend: day === 0 || day === 6, holidays: holidaysByDate.get(`${event.countryCode}:${localDate}`) || [] }
+      };
     });
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ events, source: 'mongodb', updatedAt: latest?.fetchedAt || null }));
   } catch (error) {

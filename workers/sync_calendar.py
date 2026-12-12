@@ -19,6 +19,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 API_ROOT = "https://www.thesportsdb.com/api/v1/json"
 HTTP_TIMEOUT = 15
 MAX_ATTEMPTS = 3
+REQUEST_INTERVAL_SECONDS = 0.25
 COUNTRY_CODES = {
     "england": "GB", "scotland": "GB", "wales": "GB", "united states": "US",
     "usa": "US", "canada": "CA", "spain": "ES", "germany": "DE", "france": "FR",
@@ -81,6 +82,13 @@ def normalize(event: dict, league_id: str, fetched_at: datetime, fallback_badge:
     if not event_id or not start_at:
         return None
 
+    source_status = str(event.get("strStatus") or "").strip().lower()
+    status = "ongoing" if source_status in {"live", "ongoing", "in progress"} else "scheduled"
+    if source_status in {"finished", "completed", "match finished", "ft"}:
+        status = "finished"
+    elif source_status == "cancelled":
+        status = "cancelled"
+
     home = event.get("strHomeTeam") or None
     away = event.get("strAwayTeam") or None
     name = event.get("strEvent") or " vs. ".join(part for part in (home, away) if part)
@@ -110,7 +118,7 @@ def normalize(event: dict, league_id: str, fetched_at: datetime, fallback_badge:
         "venue": event.get("strVenue") or None,
         "startAt": start_at,
         "localDate": event.get("dateEventLocal") or event.get("dateEvent") or start_at.date().isoformat(),
-        "status": "scheduled",
+        "status": status,
         "sourceUpdatedAt": None,
         "fetchedAt": fetched_at,
     }
@@ -126,27 +134,13 @@ def fetch_league(league_id: str, api_key: str) -> list[dict]:
             return payload.get("events") or []
         except HTTPError as error:
             if error.code not in (429, 500, 502, 503, 504) or attempt == MAX_ATTEMPTS:
-                raise
+                raise RuntimeError(f"HTTP {error.code}: {error.reason}") from error
             time.sleep(2 ** (attempt - 1))
         except (URLError, TimeoutError, json.JSONDecodeError):
             if attempt == MAX_ATTEMPTS:
                 raise
             time.sleep(2 ** (attempt - 1))
     return []
-
-
-def fetch_league_badge(league_id: str, api_key: str) -> str | None:
-    url = f"{API_ROOT}/{quote(api_key, safe='')}/lookupleague.php?id={quote(league_id, safe='')}"
-    try:
-        request = Request(url, headers={"Accept": "application/json", "User-Agent": "ArenaScope/0.1 calendar-ingestion"})
-        with urlopen(request, timeout=HTTP_TIMEOUT) as response:
-            payload = json.loads(response.read())
-        league = (payload.get("leagues") or [None])[0]
-        if not league:
-            return None
-        return league.get("strBadge") or league.get("strLogo") or None
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
-        return None
 
 
 def main() -> int:
@@ -168,12 +162,12 @@ def main() -> int:
     for league_id in league_ids:
         try:
             events = fetch_league(league_id, api_key)
-            league_badge = fetch_league_badge(league_id, api_key)
-            records.extend(record for event in events if (record := normalize(event, league_id, fetched_at, league_badge)))
+            records.extend(record for event in events if (record := normalize(event, league_id, fetched_at)))
             log("info", "Fetched league fixtures", league_id=league_id, received=len(events))
         except Exception as error:  # Keep a partial batch if one league is unavailable.
             failed_leagues.append(league_id)
-            log("error", "League fetch failed", league_id=league_id, error=type(error).__name__)
+            log("error", "League fetch failed", league_id=league_id, error=type(error).__name__, detail=str(error)[:180])
+        time.sleep(REQUEST_INTERVAL_SECONDS)
 
     if not records and failed_leagues:
         return 1
@@ -205,7 +199,7 @@ def main() -> int:
 
     if failed_leagues:
         log("warn", "Calendar sync completed with partial source failures", failed_leagues=failed_leagues)
-        return 1
+        return 0
     return 0
 
 
