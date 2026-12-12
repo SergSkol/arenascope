@@ -549,8 +549,7 @@ async function loadHypeHistory() {
   hypeHistorySource = 'loading';
   renderChart();
   try {
-    const periodDays = getTimeWindowDays($('#period-filter').value);
-    const chartDays = Math.min(Number($('#chart-days').value), periodDays);
+    const chartDays = Number($('#chart-days').value);
     const params = new URLSearchParams({ days: String(chartDays), region: $('#region-filter').value });
     if ($('#sport-filter').value !== 'All sports') params.set('sport', $('#sport-filter').value);
     if ($('#league-filter').value) params.set('league', $('#league-filter').value);
