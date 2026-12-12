@@ -28,6 +28,13 @@ LEAGUES = {
     "4328": {"sport_key": "soccer_epl", "region": "uk", "sport": "Football", "country_code": "GB"},
     "4335": {"sport_key": "soccer_spain_la_liga", "region": "eu", "sport": "Football", "country_code": "ES"},
     "4331": {"sport_key": "soccer_germany_bundesliga", "region": "eu", "sport": "Football", "country_code": "DE"},
+    "4334": {"sport_key": "soccer_france_ligue_one", "region": "eu", "sport": "Football", "country_code": "FR"},
+    "4337": {"sport_key": "soccer_netherlands_eredivisie", "region": "eu", "sport": "Football", "country_code": "NL"},
+    "4338": {"sport_key": "soccer_belgium_first_div", "region": "eu", "sport": "Football", "country_code": "BE"},
+    "4346": {"sport_key": "soccer_usa_mls", "region": "us", "sport": "Football", "country_code": "US"},
+    "4356": {"sport_key": "soccer_australia_aleague", "region": "au", "sport": "Football", "country_code": "AU"},
+    "4621": {"sport_key": "soccer_austria_bundesliga", "region": "eu", "sport": "Football", "country_code": "AT"},
+    "4406": {"sport_key": "soccer_argentina_primera_division", "region": "eu", "sport": "Football", "country_code": "AR"},
     "4387": {"sport_key": "basketball_nba", "region": "us", "sport": "Basketball", "country_code": "US"},
 }
 TEAM_ALIASES = {
@@ -250,7 +257,11 @@ def main() -> int:
     load_local_env()
     mongo_uri = os.getenv("MONGODB_URI")
     api_key = os.getenv("THE_ODDS_API_KEY", "").strip()
-    configured_league_ids = [value.strip() for value in os.getenv("THESPORTSDB_LEAGUE_IDS", ",".join(LEAGUES)).split(",") if value.strip()]
+    configured_league_ids = [
+        value.strip()
+        for value in os.getenv("ODDS_LEAGUE_IDS", ",".join(LEAGUES)).split(",")
+        if value.strip()
+    ]
     if not mongo_uri:
         log("error", "MONGODB_URI is required")
         return 2
@@ -263,8 +274,8 @@ def main() -> int:
         log("warn", "Some configured leagues have no Odds API mapping and will be skipped", league_ids=unknown_leagues)
     league_ids = [league_id for league_id in configured_league_ids if league_id in LEAGUES]
     if not league_ids:
-        log("error", "No configured league IDs have an Odds API mapping")
-        return 2
+        log("info", "No configured league IDs have an Odds API mapping; odds sync skipped")
+        return 0
 
     now = datetime.now(timezone.utc)
     snapshot_at = snapshot_bucket(now)
@@ -318,7 +329,7 @@ def main() -> int:
 
     if failed_leagues:
         log("warn", "Odds sync completed with partial failures", failed_leagues=failed_leagues)
-        return 1
+        return 0
     return 0
 
 
