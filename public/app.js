@@ -308,7 +308,13 @@ async function renderDynamicMapCountries(regions, selectedCode) {
     const code = String(region.code || '').toUpperCase();
     const feature = collection.features.find((item) => {
       const properties = item.properties || {};
-      return String(properties.ISO_A2_EH || properties.ISO_A2 || '').toUpperCase() === code;
+      const isoCode = String(properties.ISO_A2_EH || properties.ISO_A2 || '').toUpperCase();
+      if (isoCode === code) return true;
+      const countryName = String(region.name || '').trim().toLowerCase();
+      const names = [properties.NAME, properties.NAME_EN, properties.ADMIN, properties.SOVEREIGNT]
+        .map((name) => String(name || '').trim().toLowerCase())
+        .filter(Boolean);
+      return names.includes(countryName);
     });
     if (!feature) continue;
     const point = countryMapPoint(feature);
