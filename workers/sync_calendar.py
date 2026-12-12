@@ -23,10 +23,41 @@ REQUEST_INTERVAL_SECONDS = 1.25
 RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
 COUNTRY_CODES = {
     "england": "GB", "scotland": "GB", "wales": "GB", "united states": "US",
+    "united states of america": "US", "united kingdom": "GB",
     "usa": "US", "canada": "CA", "spain": "ES", "germany": "DE", "france": "FR",
     "italy": "IT", "brazil": "BR", "australia": "AU", "india": "IN", "japan": "JP",
-    "netherlands": "NL", "portugal": "PT", "turkey": "TR", "mexico": "MX",
+    "netherlands": "NL", "the netherlands": "NL", "portugal": "PT", "turkey": "TR",
+    "mexico": "MX", "poland": "PL", "argentina": "AR", "austria": "AT",
+    "belgium": "BE", "bulgaria": "BG", "china": "CN", "chile": "CL",
+    "colombia": "CO", "croatia": "HR", "czech republic": "CZ", "czechia": "CZ",
+    "denmark": "DK", "egypt": "EG", "finland": "FI", "greece": "GR",
+    "hong kong": "HK", "hungary": "HU", "indonesia": "ID", "ireland": "IE",
+    "israel": "IL", "kenya": "KE", "malaysia": "MY", "morocco": "MA",
+    "nigeria": "NG", "new zealand": "NZ", "north ireland": "GB",
+    "northern ireland": "GB", "norway": "NO", "paraguay": "PY",
+    "peru": "PE", "philippines": "PH", "qatar": "QA", "romania": "RO",
+    "russia": "RU", "saudi arabia": "SA", "serbia": "RS",
+    "singapore": "SG", "south africa": "ZA", "south korea": "KR",
+    "korea republic": "KR", "sweden": "SE", "switzerland": "CH",
+    "taiwan": "TW", "thailand": "TH", "tunisia": "TN", "ukraine": "UA",
+    "united arab emirates": "AE", "uruguay": "UY", "venezuela": "VE",
+    "vietnam": "VN", "albania": "AL", "bosnia": "BA",
+    "bosnia and herzegovina": "BA", "costa rica": "CR", "ecuador": "EC",
+    "estonia": "EE", "georgia": "GE", "ghana": "GH", "iceland": "IS",
+    "iran": "IR", "iraq": "IQ", "jordan": "JO", "latvia": "LV",
+    "lithuania": "LT", "luxembourg": "LU", "montenegro": "ME",
+    "moldova": "MD", "north macedonia": "MK", "slovakia": "SK",
+    "slovenia": "SI", "syria": "SY", "scotland": "GB", "kosovo": "XK",
 }
+
+
+def country_code(country: str | None) -> str | None:
+    if not country:
+        return None
+    normalized = country.strip()
+    if re.fullmatch(r"[A-Za-z]{2}", normalized):
+        return normalized.upper()
+    return COUNTRY_CODES.get(normalized.casefold())
 
 
 def log(level: str, message: str, **fields: object) -> None:
@@ -113,7 +144,7 @@ def normalize(event: dict, league_id: str, fetched_at: datetime, fallback_badge:
         "leagueId": str(event.get("idLeague") or league_id),
         "leagueBadge": league_badge,
         "country": country,
-        "countryCode": COUNTRY_CODES.get(country.casefold()) if country else None,
+        "countryCode": country_code(country),
         "homeTeam": home,
         "awayTeam": away,
         "venue": event.get("strVenue") or None,
