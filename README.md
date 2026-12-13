@@ -190,7 +190,7 @@ The market attention, news, and regional interest indicators remain illustrative
 
 ## Author <a name="authors"></a>
 
-👤 **Sergiy Shkolnik**
+**Sergiy Shkolnik**
 
 - GitHub: [@SergSkol](https://github.com/SergSkol)
 - LinkedIn: [LinkedIn](https://www.linkedin.com/in/sergskol/)
