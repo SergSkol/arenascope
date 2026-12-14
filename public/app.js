@@ -75,10 +75,10 @@ function getFixtureStatus(event, now = Date.now()) {
 
 function applyTimeWindow(events, period) {
   const now = Date.now();
-  const windowStart = now - getTimeWindowDays(period) * 86_400_000;
+  const windowEnd = now + getTimeWindowDays(period) * 86_400_000;
   return events.filter((event) => {
     const start = new Date(event.startAt).getTime();
-    return Number.isFinite(start) && start >= windowStart && start <= now + getTimeWindowDays(period) * 86_400_000;
+    return Number.isFinite(start) && start >= now && start <= windowEnd;
   });
 }
 
@@ -99,7 +99,13 @@ function renderMetrics() {
   if (sport !== 'All sports') filteredEvents = filteredEvents.filter((event) => event.sport === sport || (sport === 'Football' && event.sport === 'Soccer'));
   if (league) filteredEvents = filteredEvents.filter((event) => event.league === league);
   filteredEvents = applyTimeWindow(filteredEvents, period);
-  if (activeTab === 'Next 7 days') filteredEvents = filteredEvents.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
+  if (activeTab === 'Next 7 days') {
+    const weekEnd = Date.now() + 7 * 86_400_000;
+    filteredEvents = filteredEvents.filter((event) => {
+      const start = new Date(event.startAt).getTime();
+      return Number.isFinite(start) && start >= Date.now() && start <= weekEnd;
+    });
+  }
   if (query) filteredEvents = filteredEvents.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
   const eventIds = new Set(filteredEvents.map((event) => event.sourceEventId));
 
@@ -387,7 +393,13 @@ function renderEvents() {
   const league = $('#league-filter').value;
   if (league) events = events.filter((event) => event.league === league);
   events = applyTimeWindow(events, period);
-  if (activeTab === 'Next 7 days') events = events.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
+  if (activeTab === 'Next 7 days') {
+    const weekEnd = Date.now() + 7 * 86_400_000;
+    events = events.filter((event) => {
+      const start = new Date(event.startAt).getTime();
+      return Number.isFinite(start) && start >= Date.now() && start <= weekEnd;
+    });
+  }
   if (query) events = events.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
   const totalEvents = events.length;
   const totalPages = Math.max(1, Math.ceil(totalEvents / eventPageSize));
@@ -446,7 +458,10 @@ function renderEvents() {
     <button class="event-show-all" id="event-show-all" type="button">${showAllEvents ? 'Paginate' : 'Show all'}</button>
   `;
   $('#all-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.length;
-  $('#week-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000).length;
+  $('#week-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.filter((event) => {
+    const start = new Date(event.startAt).getTime();
+    return Number.isFinite(start) && start >= Date.now() && start <= Date.now() + 7 * 86_400_000;
+  }).length;
 }
 
 function renderLeagueOptions() {
@@ -882,10 +897,10 @@ document.querySelectorAll('.table-tab').forEach((tab) => tab.addEventListener('c
   tab.classList.add('active'); activeTab = tab.dataset.tab; eventPage = 1; showAllEvents = false; renderEvents();
 }));
 $('#reset-filters').addEventListener('click', () => {
-  $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='24h'; $('#event-search').value=''; $('#league-filter').value='';
+  $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='30d'; $('#event-search').value=''; $('#league-filter').value='';
   $('#region-list').dataset.selected='';
   document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All fixtures'));
-  activeTab='All fixtures'; eventPage=1; showAllEvents=false; render(); void loadHypeHistory(); showToast('Filters reset to the global 24-hour view.');
+  activeTab='All fixtures'; eventPage=1; showAllEvents=false; render(); void loadHypeHistory(); showToast('Filters reset to the global next 30-day view.');
 });
 function closeExportConfirm() {
   $('#export-backdrop').hidden = true;
@@ -902,7 +917,13 @@ function exportEventReport() {
   if (sport !== 'All sports') events = events.filter((event) => event.sport === sport || (sport === 'Football' && event.sport === 'Soccer'));
   if (league) events = events.filter((event) => event.league === league);
   events = applyTimeWindow(events, period);
-  if (activeTab === 'Next 7 days') events = events.filter((event) => new Date(event.startAt) <= Date.now() + 7 * 86_400_000);
+  if (activeTab === 'Next 7 days') {
+    const weekEnd = Date.now() + 7 * 86_400_000;
+    events = events.filter((event) => {
+      const start = new Date(event.startAt).getTime();
+      return Number.isFinite(start) && start >= Date.now() && start <= weekEnd;
+    });
+  }
   if (query) events = events.filter((event) => `${event.eventName} ${event.league} ${event.country} ${event.sport} ${event.homeTeam} ${event.awayTeam}`.toLowerCase().includes(query));
 
   const newsByEvent = new Map((newsSignals || []).map((signal) => [signal.eventSourceId, signal]));
