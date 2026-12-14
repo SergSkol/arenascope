@@ -298,7 +298,7 @@ async function getCalendarEvents(url, response) {
     return;
   }
 
-  const startAt = from || new Date(Date.now() - 6 * 60 * 60_000);
+  const startAt = from || new Date(Date.now());
   const endAt = to ? new Date(to.getTime() + 86_400_000) : new Date(startAt.getTime() + 90 * 86_400_000);
   if (startAt >= endAt || endAt.getTime() - startAt.getTime() > 90 * 86_400_000) {
     response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'date range must be ordered and no longer than 90 days' }));
