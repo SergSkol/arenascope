@@ -44,7 +44,12 @@ def fetch_holidays(country_code: str, year: int) -> list[dict]:
         request = Request(url, headers={"Accept": "application/json", "User-Agent": "ArenaScope/0.1 holiday-ingestion"})
         try:
             with urlopen(request, timeout=HTTP_TIMEOUT) as response:
-                payload = json.loads(response.read())
+                if response.status == 204:
+                    return []
+                raw_payload = response.read()
+                if not raw_payload:
+                    return []
+                payload = json.loads(raw_payload)
             if not isinstance(payload, list):
                 raise ValueError("Nager.Date returned an unexpected response")
             return payload
