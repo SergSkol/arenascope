@@ -25,6 +25,8 @@ let oddsMovements = [];
 let oddsMovementSource = 'loading';
 let hypeScores = [];
 let hypeIndexSource = 'loading';
+let campaignWindows = [];
+let campaignSource = 'loading';
 let hypeHistory = [];
 let hypeHistorySource = 'loading';
 let activeTab = 'All fixtures';
@@ -47,6 +49,7 @@ function getTimeWindowDays(period) {
   if (period === '24h') return 1;
   if (period === '7d') return 7;
   if (period === '30d') return 30;
+  if (period === '90d') return 90;
   return 1;
 }
 
@@ -458,6 +461,14 @@ function renderEvents() {
     <button class="event-show-all" id="event-show-all" type="button">${showAllEvents ? 'Paginate' : 'Show all'}</button>
   `;
   $('#all-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.length;
+  const navEventCount = $('#nav-event-count');
+  if (navEventCount) {
+    const hasLiveCalendar = calendarSource === 'mongodb' && calendarEvents !== null;
+    navEventCount.textContent = hasLiveCalendar ? (calendarEvents.length >= 100 ? '100+' : String(calendarEvents.length)) : '—';
+    navEventCount.title = hasLiveCalendar
+      ? calendarEvents.length >= 100 ? '100 or more upcoming fixtures; calendar endpoint is capped at 100 results' : `${calendarEvents.length} upcoming fixtures in the calendar`
+      : 'Calendar count unavailable';
+  }
   $('#week-event-count').textContent = calendarEvents === null ? '—' : calendarEvents.filter((event) => {
     const start = new Date(event.startAt).getTime();
     return Number.isFinite(start) && start >= Date.now() && start <= Date.now() + 7 * 86_400_000;
@@ -560,6 +571,48 @@ async function loadHypeIndex() {
   renderMetrics();
 }
 
+function renderCampaignWindows() {
+  const list = $('#campaign-list');
+  if (!list) return;
+  const region = $('#region-filter').value;
+  const filtered = campaignWindows.filter((window) => region === 'Global' || window.countryCode === region);
+  if (!filtered.length) {
+    list.innerHTML = `<p class="campaign-empty">${campaignSource === 'loading' ? 'Loading campaign windows…' : campaignSource === 'mongodb' ? 'No upcoming fixtures or public holidays in this GEO and horizon.' : 'Campaign data is currently unavailable.'}</p>`;
+    return;
+  }
+  list.innerHTML = filtered.slice(0, 8).map((window) => {
+    const from = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(new Date(`${window.from}T00:00:00Z`));
+    const to = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(new Date(`${window.to}T00:00:00Z`));
+    const coverage = window.coverage;
+    const percentage = coverage.total ? Math.round(coverage.available / coverage.total * 100) : 0;
+    const eventNames = window.events.slice(0, 3).map((event) => event.eventName).join(' · ');
+    const details = [eventNames, ...window.reasons].filter(Boolean).join(' · ');
+    return `<article class="campaign-item"><div class="campaign-geo"><b>${esc(window.country || window.countryCode)}</b><small>${esc(window.countryCode)}</small></div><div class="campaign-main"><div class="campaign-title-row"><b>${esc(from)}${window.from === window.to ? '' : ` – ${esc(to)}`}</b><span>${window.eventCount} fixture${window.eventCount === 1 ? '' : 's'}${window.holidays.length ? ` · ${window.holidays.length} holiday${window.holidays.length === 1 ? '' : 's'}` : ''}</span></div><p title="${esc(details)}">${esc(details || 'Calendar window')}</p><div class="campaign-coverage"><span>Signal coverage ${coverage.available}/${coverage.total} (${percentage}%) · Calendar ${coverage.calendar ? 'available' : 'missing'}</span><i><b style="width:${percentage}%"></b></i></div></div><div class="campaign-score"><strong>${window.score}</strong><small>opportunity</small></div></article>`;
+  }).join('');
+}
+
+async function loadCampaignWindows() {
+  campaignSource = 'loading';
+  renderCampaignWindows();
+  try {
+    const params = new URLSearchParams({ days: String(getTimeWindowDays($('#period-filter').value)) });
+    if ($('#region-filter').value !== 'Global') params.set('country', $('#region-filter').value);
+    if ($('#sport-filter').value !== 'All sports') params.set('sport', $('#sport-filter').value);
+    if ($('#league-filter').value) params.set('league', $('#league-filter').value);
+    const response = await fetch(`/api/campaign-windows?${params}`);
+    if (!response.ok) throw new Error('Campaign windows unavailable');
+    const data = await response.json();
+    campaignWindows = data.windows || [];
+    campaignSource = data.source || 'unknown';
+    $('#campaign-methodology').textContent = `${data.methodology || 'Public calendar and market signals.'} This is directional context, not a forecast of operator registrations, deposits, or individual behavior.`;
+    updateDashboardTimestamp(data.updatedAt);
+  } catch {
+    campaignWindows = [];
+    campaignSource = 'unavailable';
+  }
+  renderCampaignWindows();
+}
+
 async function loadHypeHistory() {
   hypeHistorySource = 'loading';
   renderChart();
@@ -637,7 +690,7 @@ function renderSources() {
   $('#source-health-count').textContent = `${sources.filter((source) => source.state === 'Operational').length} / ${sources.length} live`;
 }
 
-function render() { renderMetrics(); renderChart(); renderRegions(); renderEvents(); renderSources(); }
+function render() { renderMetrics(); renderChart(); renderRegions(); renderEvents(); renderSources(); renderCampaignWindows(); }
 function showToast(message) { const toast=$('#toast'); toast.textContent=message; toast.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.classList.remove('show'),2800); }
 
 function closeMetricHelp() {
@@ -880,18 +933,20 @@ $('#region-filter').addEventListener('change', () => {
   renderEvents();
   renderRegions();
   void loadHypeHistory();
+  void loadCampaignWindows();
 });
-$('#sport-filter').addEventListener('change', () => { eventPage = 1; showAllEvents = false; renderMetrics(); renderEvents(); void loadHypeHistory(); });
+$('#sport-filter').addEventListener('change', () => { eventPage = 1; showAllEvents = false; renderMetrics(); renderEvents(); void loadHypeHistory(); void loadCampaignWindows(); });
 $('#period-filter').addEventListener('change', () => {
   eventPage = 1;
   showAllEvents = false;
   renderMetrics();
   renderEvents();
   void loadHypeHistory();
+  void loadCampaignWindows();
 });
 $('#chart-days').addEventListener('change', () => { void loadHypeHistory(); });
 $('#event-search').addEventListener('input', () => { eventPage = 1; showAllEvents = false; renderEvents(); });
-$('#league-filter').addEventListener('change', () => { eventPage = 1; showAllEvents = false; renderMetrics(); renderEvents(); renderRegions(); void loadHypeHistory(); });
+$('#league-filter').addEventListener('change', () => { eventPage = 1; showAllEvents = false; renderMetrics(); renderEvents(); renderRegions(); void loadHypeHistory(); void loadCampaignWindows(); });
 document.querySelectorAll('.table-tab').forEach((tab) => tab.addEventListener('click', () => {
   document.querySelectorAll('.table-tab').forEach((item) => item.classList.remove('active'));
   tab.classList.add('active'); activeTab = tab.dataset.tab; eventPage = 1; showAllEvents = false; renderEvents();
@@ -900,7 +955,7 @@ $('#reset-filters').addEventListener('click', () => {
   $('#region-filter').value='Global'; $('#sport-filter').value='All sports'; $('#period-filter').value='30d'; $('#event-search').value=''; $('#league-filter').value='';
   $('#region-list').dataset.selected='';
   document.querySelectorAll('.table-tab').forEach((tab)=>tab.classList.toggle('active',tab.dataset.tab==='All fixtures'));
-  activeTab='All fixtures'; eventPage=1; showAllEvents=false; render(); void loadHypeHistory(); showToast('Filters reset to the global next 30-day view.');
+  activeTab='All fixtures'; eventPage=1; showAllEvents=false; render(); void loadHypeHistory(); void loadCampaignWindows(); showToast('Filters reset to the global next 30-day view.');
 });
 function closeExportConfirm() {
   $('#export-backdrop').hidden = true;
@@ -967,7 +1022,7 @@ $('#export-close').addEventListener('click', closeExportConfirm);
 $('#export-cancel').addEventListener('click', closeExportConfirm);
 $('#export-confirm').addEventListener('click', exportEventReport);
 $('#export-backdrop').addEventListener('click', (event) => { if (event.target === $('#export-backdrop')) closeExportConfirm(); });
-$('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); void loadHypeIndex(); void loadHypeHistory(); });
+$('#all-events').addEventListener('click',() => { void loadCalendar(); void loadNewsSignals(); void loadOddsMovements(); void loadHypeIndex(); void loadHypeHistory(); void loadCampaignWindows(); });
 document.addEventListener('click', (event) => {
   const leagueButton = event.target.closest('[data-league]');
   if (leagueButton && leagueButton.dataset.league) {
@@ -1016,6 +1071,7 @@ function selectCountry(code) {
     renderEvents();
     renderMetrics();
     void loadHypeHistory();
+    void loadCampaignWindows();
     showToast('GEO filter reset. Showing all countries.');
     return;
   }
@@ -1028,6 +1084,7 @@ function selectCountry(code) {
   renderEvents();
   renderMetrics();
   void loadHypeHistory();
+  void loadCampaignWindows();
   showToast(`${name}: ${fixtures.length} upcoming fixture${fixtures.length === 1 ? '' : 's'} in the calendar.`);
 }
 const regionViewButton = $('#region-view');
@@ -1049,7 +1106,8 @@ async function bootstrapRealData(attempt = 0) {
     loadNewsSignals(),
     loadOddsMovements(),
     loadHypeIndex(),
-    loadHypeHistory()
+    loadHypeHistory(),
+    loadCampaignWindows()
   ]);
 
   if (attempt < 30) {

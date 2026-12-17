@@ -118,6 +118,12 @@ The `Sync odds movement` GitHub Actions workflow runs twice daily (at 05:45 and 
 
 News and Wikipedia z-scores need seven prior daily observations, and GDELT may be unavailable due to rate limiting. A partial score is directional and should not be read as a prediction of registrations, deposits, or operator revenue. Public-holiday timing is not included in this score.
 
+## Campaign windows
+
+`GET /api/campaign-windows` ranks upcoming GEO/date windows from calendar fixtures, country-wide public holidays, and the latest available news, Wikipedia, and odds signals. Each fixture contributes the day before, its match day, and the day after; adjacent dates in the same GEO are grouped into one window. The dashboard applies its shared GEO, sport, league, and time-window filters to this panel. The endpoint accepts `days` (1–90, default 30), optional ISO-2 `country`, `sport`, and `league`. Up to 50 windows are returned, ranked by score.
+
+The 0–100 opportunity score combines the mean of available public-signal components (75%) with calendar context: up to 24 points for fixtures, 10 for one or more holidays, and 5 for a weekend. Without signal data the window uses a 45-point calendar-only starting value, so the UI separately reports signal coverage (`available/total`) and calendar availability. Reasons list the events, holidays, weekend timing, and signal families present. This is a prioritization aid from public data, not a forecast of operator registrations, deposits, revenue, or individual behavior. Holiday coverage follows the existing calendar overlay and excludes subdivision-specific holidays.
+
 ## Wikipedia audience interest
 
 The `Sync Wikipedia audience interest` workflow resolves the two fixture teams to article titles, then stores their combined daily human pageviews in MongoDB's `audience_interest` collection. Article lookups are cached in `wikipedia_entity_cache`; daily snapshots are retained for 90 days. The worker runs daily at 07:15 UTC and can also be started manually. It uses no API key or new environment variable.
