@@ -290,6 +290,11 @@ async function getCalendarEvents(url, response) {
     response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'sport must be 40 characters or fewer' }));
     return;
   }
+  const league = url.searchParams.get('league')?.trim();
+  if (league && (league.length > 100 || /[<>]/.test(league))) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'league must be 100 characters or fewer' }));
+    return;
+  }
 
   const from = parseCalendarDate(url.searchParams.get('from'), 'from');
   const to = parseCalendarDate(url.searchParams.get('to'), 'to');
@@ -600,6 +605,153 @@ function normalizedSignalScore(signal) {
   if (Number.isFinite(signal?.volumeZScore)) return Math.round(clamp(50 + signal.volumeZScore * 15, 0, 100));
   if (Number.isFinite(signal?.changePercent)) return Math.round(clamp(50 + clamp(signal.changePercent, -200, 200) * 0.25, 0, 100));
   return null;
+}
+
+async function getCampaignWindows(url, response) {
+  const daysValue = url.searchParams.get('days') || '30';
+  const days = Number(daysValue);
+  if (!/^\d+$/.test(daysValue) || days < 1 || days > 90) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'days must be an integer from 1 to 90' }));
+    return;
+  }
+  const country = url.searchParams.get('country')?.trim().toUpperCase();
+  if (country && !/^[A-Z]{2}$/.test(country)) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'country must be an ISO-2 code' }));
+    return;
+  }
+  const sport = url.searchParams.get('sport')?.trim();
+  if (sport && (sport.length > 40 || /[<>]/.test(sport))) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'sport must be 40 characters or fewer' }));
+    return;
+  }
+  const league = url.searchParams.get('league')?.trim();
+  if (league && (league.length > 100 || /[<>]/.test(league))) {
+    response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: 'league must be 100 characters or fewer' }));
+    return;
+  }
+  if (mongoState !== 'connected') {
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ windows: [], source: 'unavailable', updatedAt: null }));
+    return;
+  }
+
+  try {
+    const now = new Date();
+    const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const dateEnd = new Date(from.getTime() + days * 86_400_000);
+    const eventEnd = new Date(now.getTime() + days * 86_400_000);
+    const filter = { startAt: { $gte: now, $lt: eventEnd } };
+    if (country) filter.countryCode = country;
+    if (sport) filter.sport = new RegExp(`^${sport.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    if (league) filter.league = league;
+    const events = await CalendarEvent.find(filter).select({ _id: 0, sourceEventId: 1, eventName: 1, sport: 1, league: 1, country: 1, countryCode: 1, startAt: 1, localDate: 1, fetchedAt: 1 }).sort({ startAt: 1 }).limit(500).lean().maxTimeMS(2_000);
+    const geoCodes = [...new Set(events.map((event) => event.countryCode).filter(Boolean))];
+    const [holidays, news, audience, odds] = await Promise.all([
+      geoCodes.length ? PublicHoliday.find({ countryCode: { $in: geoCodes }, date: { $gte: from, $lt: dateEnd }, $or: [{ global: true }, { counties: { $exists: false } }, { counties: { $size: 0 } }] }).select({ _id: 0, countryCode: 1, date: 1, name: 1, localName: 1 }).lean().maxTimeMS(2_000) : [],
+      events.length ? NewsSignal.find({ source: 'gdelt', eventSourceId: { $in: events.map((event) => event.sourceEventId) }, signalDate: { $gte: new Date(now.getTime() - 8 * 86_400_000) } }).select({ _id: 0, eventSourceId: 1, volumeZScore: 1, changePercent: 1, fetchedAt: 1 }).sort({ signalDate: -1 }).limit(4000).lean().maxTimeMS(2_000) : [],
+      events.length ? AudienceInterest.find({ source: 'wikipedia', eventSourceId: { $in: events.map((event) => event.sourceEventId) }, signalDate: { $gte: new Date(now.getTime() - 8 * 86_400_000) } }).select({ _id: 0, eventSourceId: 1, volumeZScore: 1, changePercent: 1, fetchedAt: 1 }).sort({ signalDate: -1 }).limit(4000).lean().maxTimeMS(2_000) : [],
+      events.length ? OddsSnapshot.find({ calendarEventSourceId: { $in: events.map((event) => event.sourceEventId) }, snapshotAt: { $gte: new Date(now.getTime() - 3 * 86_400_000) } }).select({ _id: 0, calendarEventSourceId: 1, bookmakerKey: 1, outcomeName: 1, changePercent: 1, snapshotAt: 1 }).sort({ snapshotAt: -1 }).limit(10_000).lean().maxTimeMS(2_000) : []
+    ]);
+    const latestByEvent = (items, key) => {
+      const map = new Map();
+      for (const item of items) if (!map.has(item[key])) map.set(item[key], item);
+      return map;
+    };
+    const newsMap = latestByEvent(news, 'eventSourceId');
+    const audienceMap = latestByEvent(audience, 'eventSourceId');
+    const oddsMap = new Map();
+    for (const record of odds) {
+      if (!oddsMap.has(record.calendarEventSourceId)) oddsMap.set(record.calendarEventSourceId, new Map());
+      const key = `${record.outcomeName}:${record.bookmakerKey}`;
+      if (!oddsMap.get(record.calendarEventSourceId).has(key)) oddsMap.get(record.calendarEventSourceId).set(key, record);
+    }
+    const holidayMap = new Map();
+    for (const holiday of holidays) {
+      const key = `${holiday.countryCode}:${holiday.date.toISOString().slice(0, 10)}`;
+      holidayMap.set(key, [...(holidayMap.get(key) || []), holiday.localName || holiday.name]);
+    }
+    const daily = new Map();
+    const addReasonDay = (code, name, date) => {
+      const key = `${code}:${date}`;
+      if (!daily.has(key)) daily.set(key, { countryCode: code, country: name || code, date, events: [], holidays: holidayMap.get(key) || [] });
+      return daily.get(key);
+    };
+    for (const event of events) {
+      const date = event.localDate || event.startAt.toISOString().slice(0, 10);
+      const eventDate = Date.parse(`${date}T00:00:00Z`);
+      for (const offset of [-1, 0, 1]) {
+        const windowDate = new Date(eventDate + offset * 86_400_000).toISOString().slice(0, 10);
+        if (windowDate >= from.toISOString().slice(0, 10) && windowDate < dateEnd.toISOString().slice(0, 10)) {
+          addReasonDay(event.countryCode || 'XX', event.country, windowDate);
+        }
+      }
+      addReasonDay(event.countryCode || 'XX', event.country, date).events.push(event);
+    }
+    for (const holiday of holidays) {
+      const date = holiday.date.toISOString().slice(0, 10);
+      const day = addReasonDay(holiday.countryCode, events.find((event) => event.countryCode === holiday.countryCode)?.country, date);
+      if (!day.holidays.includes(holiday.localName || holiday.name)) day.holidays.push(holiday.localName || holiday.name);
+    }
+    const groups = new Map();
+    for (const day of [...daily.values()].sort((a, b) => a.countryCode.localeCompare(b.countryCode) || a.date.localeCompare(b.date))) {
+      const previous = groups.get(day.countryCode)?.at(-1);
+      const dateMs = Date.parse(`${day.date}T00:00:00Z`);
+      if (previous && dateMs <= Date.parse(`${previous.to}T00:00:00Z`) + 86_400_000) {
+        previous.to = day.date;
+        previous.days.push(day);
+      } else {
+        if (!groups.has(day.countryCode)) groups.set(day.countryCode, []);
+        groups.get(day.countryCode).push({ countryCode: day.countryCode, country: day.country, from: day.date, to: day.date, days: [day] });
+      }
+    }
+    const windows = [];
+    for (const geoWindows of groups.values()) for (const window of geoWindows) {
+      const windowEvents = window.days.flatMap((day) => day.events);
+      const componentScores = [];
+      const componentCounts = { news: 0, wikipedia: 0, odds: 0 };
+      const eventScores = [];
+      for (const event of windowEvents) {
+        const eventNews = newsMap.get(event.sourceEventId);
+        const eventAudience = audienceMap.get(event.sourceEventId);
+        const eventOdds = [...(oddsMap.get(event.sourceEventId)?.values() || [])];
+        const changes = new Map();
+        for (const record of eventOdds) {
+          if (!Number.isFinite(record.changePercent)) continue;
+          if (!changes.has(record.outcomeName)) changes.set(record.outcomeName, []);
+          changes.get(record.outcomeName).push(record.changePercent);
+        }
+        const strongest = [...changes.values()].map(median).sort((a, b) => Math.abs(b) - Math.abs(a))[0];
+        const values = [normalizedSignalScore(eventNews), normalizedSignalScore(eventAudience), Number.isFinite(strongest) ? Math.round(clamp(50 + Math.abs(strongest) * 5, 0, 100)) : null];
+        values.forEach((value, index) => {
+          if (!Number.isFinite(value)) return;
+          componentScores.push(value);
+          componentCounts[['news', 'wikipedia', 'odds'][index]] += 1;
+        });
+        const available = values.filter(Number.isFinite);
+        if (available.length) eventScores.push(available.reduce((sum, value) => sum + value, 0) / available.length);
+      }
+      const fixtureCount = windowEvents.length;
+      const holidaysInWindow = [...new Set(window.days.flatMap((day) => day.holidays))];
+      const weekendDays = window.days.filter((day) => [0, 6].includes(new Date(`${day.date}T00:00:00Z`).getUTCDay())).length;
+      const signalsScore = componentScores.length ? componentScores.reduce((sum, value) => sum + value, 0) / componentScores.length : 50;
+      const calendarLift = Math.min(fixtureCount * 8, 24) + (holidaysInWindow.length ? 10 : 0) + (weekendDays ? 5 : 0);
+      const score = Math.round(clamp((componentScores.length ? signalsScore * 0.75 + 50 * 0.25 : 45) + calendarLift, 0, 100));
+      const reasons = [];
+      if (fixtureCount) reasons.push(`${fixtureCount} scheduled fixture${fixtureCount === 1 ? '' : 's'}`);
+      if (holidaysInWindow.length) reasons.push(`Public holiday: ${holidaysInWindow.join(', ')}`);
+      if (weekendDays) reasons.push('Includes a weekend day');
+      const aboveBaseline = Object.entries(componentCounts).filter(([, count]) => count).map(([name]) => name);
+      if (aboveBaseline.length) {
+        const signalDirection = signalsScore >= 55 ? 'above neutral' : signalsScore <= 45 ? 'below neutral' : 'near neutral';
+        reasons.push(`Signals ${signalDirection} (${aboveBaseline.join(', ')})`);
+      }
+      windows.push({ countryCode: window.countryCode, country: window.country, from: window.from, to: window.to, score, eventCount: fixtureCount, events: windowEvents.map((event) => ({ eventName: event.eventName, sport: event.sport, league: event.league, startAt: event.startAt })), holidays: holidaysInWindow, reasons, coverage: { available: componentScores.length, total: windowEvents.length * 3, components: componentCounts, calendar: true, holidayRecords: window.days.filter((day) => day.holidays.length).length, days: window.days.length } });
+    }
+    windows.sort((a, b) => b.score - a.score || a.from.localeCompare(b.from));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ windows: windows.slice(0, 50), source: 'mongodb', updatedAt: [...news.map((item) => item.fetchedAt), ...audience.map((item) => item.fetchedAt), ...odds.map((item) => item.snapshotAt), ...events.map((item) => item.fetchedAt)].filter(Boolean).sort((a, b) => b - a)[0] || null, days, methodology: 'Each fixture contributes a one-day-before through one-day-after window. Public market-signal average contributes 75% plus calendar context from fixtures (up to 24 points), holidays (10), and weekend (5); missing signals use a neutral calendar-only baseline.' }));
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'Campaign windows query failed', error: safeMongoError(error) }));
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ windows: [], source: 'stale', updatedAt: null }));
+  }
 }
 
 async function getHypeHistory(url, response) {
@@ -1106,6 +1258,11 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/api/hype-index') {
     await getHypeIndex(url, response);
+    return;
+  }
+
+  if (url.pathname === '/api/campaign-windows') {
+    await getCampaignWindows(url, response);
     return;
   }
 
