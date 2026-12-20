@@ -21,6 +21,8 @@ let calendarEvents = null;
 let calendarSource = 'loading';
 let newsSignals = null;
 let newsSignalSource = 'loading';
+let contextSignals = [];
+let contextSignalSource = 'loading';
 let oddsMovements = [];
 let oddsMovementSource = 'loading';
 let hypeScores = [];
@@ -534,6 +536,21 @@ async function loadNewsSignals() {
   renderMetrics();
 }
 
+async function loadContextSignals() {
+  contextSignalSource = 'loading';
+  try {
+    const response = await fetch('/api/context-signals?limit=100');
+    if (!response.ok) throw new Error('Context signals unavailable');
+    const data = await response.json();
+    contextSignals = data.signals || [];
+    contextSignalSource = data.source || 'unknown';
+  } catch {
+    contextSignals = [];
+    contextSignalSource = 'unavailable';
+  }
+  renderSources();
+}
+
 async function loadOddsMovements() {
   oddsMovementSource = 'loading';
   try {
@@ -657,7 +674,21 @@ function renderSources() {
     if (Number.isFinite(age) && freshnessMs && age > freshnessMs) return { state: 'Delayed', tone: 'warn', ago: formatUpdate(timestamp) };
     return { state: 'Operational', tone: 'good', ago: formatUpdate(timestamp) };
   };
-  const sources = snapshot.sources.map((source) => {
+  const extraSources = [
+    { name: 'Team rosters & recent results', provider: 'ESPN', types: ['team_roster', 'recent_results'], icon: 'E' },
+    { name: 'Injuries & fixtures', provider: 'API-Football', types: ['injury_count'], icon: 'F' },
+    { name: 'NBA injuries', provider: 'BallDontLie', types: ['injury_count'], icon: 'B' },
+    { name: 'Regional bookmaker lines', provider: 'SharpAPI', types: ['odds_market'], icon: 'S' },
+    { name: 'Search interest', provider: 'Google Trends', types: ['search_interest'], icon: 'G' },
+    { name: 'Sports discussions', provider: 'Reddit', types: ['discussion_volume'], icon: 'R' },
+    { name: 'Sports media', provider: 'RSS', types: ['news_volume'], icon: 'N' }
+  ].map((source) => {
+    const latest = contextSignals.filter((signal) => signal.source === ({ 'API-Football': 'api-football', BallDontLie: 'balldontlie', 'Google Trends': 'google_trends' }[source.provider] || source.provider.toLowerCase()) && source.types.includes(signal.signalType))
+      .sort((a, b) => new Date(b.signalAt) - new Date(a.signalAt))[0];
+    const state = sourceState(source.name, contextSignalSource === 'loading' ? 'loading' : contextSignalSource, latest?.signalAt, 13 * 60 * 60 * 1000);
+    return { ...source, ...state };
+  });
+  const sources = [...snapshot.sources.map((source) => {
     if (source.provider === 'Wikipedia') {
       const latest = hypeScores.map((item) => item.components?.wikipedia?.updatedAt).filter(Boolean).sort((a,b) => new Date(b) - new Date(a))[0];
       wikipediaUpdatedAt = latest || wikipediaUpdatedAt;
@@ -685,8 +716,8 @@ function renderSources() {
       return { ...source, ...real };
     }
     return source;
-  });
-  $('#source-list').innerHTML = sources.map((source,index) => `<div class="source-row"><span class="source-icon">${['N','A','E','O'][index]}</span><span class="source-copy"><b>${esc(source.name)}</b><small>${esc(source.provider)}</small></span><span class="source-state"><b class="${source.tone==='warn'?'warn':''}">${esc(source.state)}</b><small>${esc(source.ago)}</small></span></div>`).join('');
+  }), ...extraSources];
+  $('#source-list').innerHTML = sources.map((source,index) => `<div class="source-row"><span class="source-icon">${source.icon || ['N','A','E','O'][index] || '•'}</span><span class="source-copy"><b>${esc(source.name)}</b><small>${esc(source.provider)}</small></span><span class="source-state"><b class="${source.tone==='warn'?'warn':''}">${esc(source.state)}</b><small>${esc(source.ago)}</small></span></div>`).join('');
   $('#source-health-count').textContent = `${sources.filter((source) => source.state === 'Operational').length} / ${sources.length} live`;
 }
 
@@ -1104,6 +1135,7 @@ async function bootstrapRealData(attempt = 0) {
   await Promise.all([
     loadCalendar(),
     loadNewsSignals(),
+    loadContextSignals(),
     loadOddsMovements(),
     loadHypeIndex(),
     loadHypeHistory(),

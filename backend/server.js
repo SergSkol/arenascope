@@ -10,6 +10,7 @@ import PublicHoliday from './models/PublicHoliday.js';
 import NewsSignal from './models/NewsSignal.js';
 import OddsSnapshot from './models/OddsSnapshot.js';
 import AudienceInterest from './models/AudienceInterest.js';
+import ContextSignal from './models/ContextSignal.js';
 import User from './models/User.js';
 import AuthSession from './models/AuthSession.js';
 
@@ -414,6 +415,37 @@ async function getNewsSignals(url, response) {
   } catch (error) {
     console.warn(JSON.stringify({ level: 'warn', message: 'News signal query failed', error: safeMongoError(error) }));
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify({ signals: [], source: 'stale', updatedAt: null }));
+  }
+}
+
+async function getContextSignals(url, response) {
+  const limitValue = url.searchParams.get('limit') || '100';
+  const limit = Number(limitValue);
+  if (!/^\d+$/.test(limitValue) || limit < 1 || limit > 100) {
+    jsonResponse(response, 400, { error: 'limit must be an integer from 1 to 100' });
+    return;
+  }
+  const filter = {};
+  const country = url.searchParams.get('country')?.trim().toUpperCase();
+  if (country && !/^[A-Z]{2}$/.test(country)) {
+    jsonResponse(response, 400, { error: 'country must be an ISO-2 code' });
+    return;
+  }
+  if (country) filter.countryCode = country;
+  for (const key of ['source', 'signalType']) {
+    const value = url.searchParams.get(key)?.trim();
+    if (value) filter[key] = value.slice(0, 40);
+  }
+  if (mongoState !== 'connected') {
+    jsonResponse(response, 200, { signals: [], source: 'unavailable', updatedAt: null });
+    return;
+  }
+  try {
+    const signals = await ContextSignal.find(filter).select({ _id: 0 }).sort({ signalAt: -1 }).limit(limit).lean().maxTimeMS(2_000);
+    jsonResponse(response, 200, { signals, source: 'mongodb', updatedAt: signals[0]?.signalAt || null });
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', message: 'Context signal query failed', error: safeMongoError(error) }));
+    jsonResponse(response, 200, { signals: [], source: 'stale', updatedAt: null });
   }
 }
 
@@ -1253,6 +1285,11 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/api/odds-movements') {
     await getOddsMovements(url, response);
+    return;
+  }
+
+  if (url.pathname === '/api/context-signals') {
+    await getContextSignals(url, response);
     return;
   }
 
