@@ -112,6 +112,14 @@ The `Sync odds movement` GitHub Actions workflow runs twice daily (at 05:45 and 
 
 `GET /api/odds-movements` returns recent per-fixture movement summaries and accepts optional `country`, `sport`, and `limit` filters.
 
+## Additional context sources
+
+`workers/sync_context.py` optionally collects RSS mention counts, Reddit search volume, Google Trends interest (pytrends or SerpApi), API-Football injury records, BallDontLie's NBA injury report, and SharpAPI odds rows into `context_signals`. Install the expanded worker requirements and run `python workers/sync_context.py`. The six-hour GitHub Actions workflow runs it automatically. Set provider keys as repository secrets or local environment variables; a missing key skips that provider. `GET /api/context-signals` exposes the compact records and accepts `country`, `source`, `signalType`, and `limit` filters.
+
+ESPN's public, undocumented Site API is also queried for mapped leagues: the worker matches scheduled fixture teams to ESPN teams, then stores compact roster snapshots and each team's latest five completed results against that fixture in `context_signals` (`team_roster` and `recent_results`). Coverage is limited to the ESPN league mappings in the worker; ambiguous team-name matches are skipped. ESPN can change or restrict these endpoints without notice.
+
+This is an ingestion/API foundation for demand heatmaps; it does not yet add a heatmap to the dashboard. Current fixtures do not carry API-Football fixture IDs, so its injury collection requires an `apiFootballFixtureId` mapping before it can return per-match data. BallDontLie injury access may require a paid tier. SharpAPI rows are stored by event and regional field when the provider supplies one; SharpAPI's general odds response does not itself guarantee a bookmaker region. Provider quotas and field availability vary by account.
+
 ## Pre-match hype index
 
 `GET /api/hype-index` calculates a per-fixture 0–100 experimental score for upcoming events using available GDELT, Wikipedia, and bookmaker data. News and Wikipedia use `50 + 15 × volume z-score` when a seven-day baseline exists, or `50 + 0.25 × day-over-day percent change` while that baseline is unavailable. Odds uses `50 + 5 × the absolute median percentage move` for the strongest-moving head-to-head outcome, capped at 100. The score is the unweighted mean of available components. The UI shows coverage (`1/3` through `3/3`) and each component in the tooltip; with no usable components it displays `Waiting`.
